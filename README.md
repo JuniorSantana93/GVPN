@@ -33,6 +33,10 @@ Na primeira conexão sem WireSock, o GVPN pergunta se pode instalar `NTKERNEL.Wi
 
 Baixe `GVPN.exe` na página [Releases](../../releases/latest). O app é distribuído como um único executável. Os dados da sessão e do aplicativo ficam em `%LOCALAPPDATA%\GVPN`.
 
+## Código-fonte da versão 1.1.9
+
+Baixe o pacote completo do código-fonte: [GVPN-1.1.9-SourceCode.zip](https://github.com/JuniorSantana93/GVPN/raw/refs/heads/main/releases/GVPN-1.1.9-SourceCode.zip). O código também está disponível diretamente nos arquivos deste repositório.
+
 ## Compilar
 
 Instale o .NET SDK 8 em um computador Windows x64 e publique o aplicativo:
