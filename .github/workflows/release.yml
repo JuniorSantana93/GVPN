@@ -16,10 +16,6 @@ on:
         description: Release tag (used by the scheduled updater)
         required: false
         type: string
-      proton_version:
-        description: Validated Proton Linux client version
-        required: false
-        type: string
 
 permissions:
   contents: write
@@ -66,43 +62,21 @@ jobs:
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag da release inválida: '$tag'." }
           "tag_name=$tag" >> $env:GITHUB_OUTPUT
           'release=true' >> $env:GITHUB_OUTPUT
-      - name: Configurar Go
+      - name: Validar versão Proton usada pelo cliente C#
         if: steps.release_meta.outputs.release == 'true'
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: ThirdParty/proton-confgen/go.mod
-      - name: Obter e validar versão atual do helper Proton
-        if: steps.release_meta.outputs.release == 'true'
-        id: proton
         shell: pwsh
-        env:
-          PROTON_VERSION_INPUT: ${{ inputs.proton_version }}
         run: |
-          $version = $env:PROTON_VERSION_INPUT
-          if ([string]::IsNullOrWhiteSpace($version)) {
-            $response = Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/ProtonVPN/proton-vpn-gtk-app/stable/versions.yml' -TimeoutSec 30
-            if ($response.StatusCode -ne 200) { throw 'A fonte oficial da versão Proton não respondeu com HTTP 200.' }
-            $match = [regex]::Match($response.Content, '(?m)^version:\s*(\d+\.\d+\.\d+)\s*$')
-            if (-not $match.Success) { throw 'A resposta da Proton não contém uma versão X.Y.Z válida.' }
-            $version = $match.Groups[1].Value
+          $version = (Get-Content 'PROTON_CLIENT_VERSION' -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Versão Proton registrada inválida: '$version'." }
+          $api = Get-Content 'Services/ProtonDirectApi.cs' -Raw
+          if ($api -notmatch [regex]::Escape("windows-vpn@$version+X64") -or $api -notmatch [regex]::Escape("ProtonVPN/$version (Microsoft Windows NT 10.0; X64)")) {
+            throw 'A versão registrada não corresponde à integração Proton C#.'
           }
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Versão Proton inválida: '$version'." }
-          "version=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "Compilando helper com Proton $version"
-      - name: Compilar helper Proton com a versão upstream
-        if: steps.release_meta.outputs.release == 'true'
-        working-directory: ThirdParty/proton-confgen
-        shell: pwsh
-        env:
-          PROTON_VERSION: ${{ steps.proton.outputs.version }}
-        run: |
-          New-Item -ItemType Directory -Force -Path build | Out-Null
-          $version = $env:PROTON_VERSION
-          $ldflags = "-X 'proton-vpn-wg-confgen/internal/constants.AppVersion=linux-vpn@$version' -X 'proton-vpn-wg-confgen/internal/constants.UserAgent=ProtonVPN/$version (Linux; Ubuntu)'"
-          $env:GOOS = 'windows'
-          $env:GOARCH = 'amd64'
-          go build -ldflags $ldflags -o build/proton-confgen.exe ./cmd/protonvpn-wg/main.go
-          if ($LASTEXITCODE -ne 0) { throw 'A compilação do helper Proton falhou.' }
+          $response = Invoke-RestMethod -Uri 'https://api.github.com/repos/ProtonVPN/win-app/releases/latest' -TimeoutSec 30
+          $match = [regex]::Match($response.tag_name, '^v?(\d+\.\d+\.\d+)$')
+          if (-not $match.Success) { throw 'A resposta da Proton não contém uma versão X.Y.Z válida.' }
+          if ($match.Groups[1].Value -ne $version) { throw "A Proton publicou $($match.Groups[1].Value), mas o código usa $version. Atualize a integração antes de publicar." }
+          Write-Host "Integração C# e upstream Proton alinhadas na versão $version."
       - name: Configurar .NET
         if: steps.release_meta.outputs.release == 'true'
         uses: actions/setup-dotnet@v6

@@ -14,6 +14,7 @@ using System.Windows.Threading;
 using GVPN.Services;
 using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 using MessageBox = System.Windows.MessageBox;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
 
@@ -61,6 +62,7 @@ public partial class MainWindow : Window
     private List<ProtonServer> _servers = new();
     private AppSettings _settings = new();
     private string _username = "";
+    private string _loginHint = "";
     private string _selectedServer = "";
     private string _sort = "Ordem alfabética";
     private string _region = "";
@@ -73,6 +75,7 @@ public partial class MainWindow : Window
     private bool _saveLogin;
     private bool _isFree = true;
     private bool _updateAvailable;
+    private bool _showStartupUpdatePrompt;
     private bool _updateApplying;
     private string _updateStatus = "Atualização automática ativada. Será verificada ao iniciar.";
     private string _latestVersion = "";
@@ -85,8 +88,20 @@ public partial class MainWindow : Window
     private bool _allowExit;
     private bool _shutdownInProgress;
     private bool _shutdownComplete;
+    private bool _webMessageHandlerRegistered;
+    private bool _webProcessFailureHandlerRegistered;
+    private bool _webControlNeedsRecreation;
+    private int _webRecoveryRetryScheduled;
+    private bool _webUiRendered;
+    private TaskCompletionSource<bool>? _webUiReadySource;
+    private WebView2? AppWebView;
+    private bool _startupCompleted;
+    private readonly SemaphoreSlim _webRecoveryGate = new(1, 1);
+    private readonly CancellationTokenSource _webRecoveryCancellation = new();
+    private string? _embeddedHtml;
     private bool _autoReconnectInProgress;
     private CancellationTokenSource? _autoReconnectCancellation;
+    private CancellationTokenSource? _connectionAttemptCancellation;
     private ProtonServer? _connectedServer;
     private DateTime _connectedAt;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
@@ -96,7 +111,6 @@ public partial class MainWindow : Window
         InitializeComponent();
         SourceInitialized += (_, _) => ApplyDarkTitleBar();
         Closing += MainWindow_Closing;
-        StateChanged += MainWindow_StateChanged;
         LoadAppSettings();
         LoadSplitApps();
         if (_settings.CloseToTray) InitializeTrayIcon();
@@ -146,24 +160,166 @@ public partial class MainWindow : Window
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
+        await InitializeAndCompleteStartupAsync();
+    }
+
+    private async Task InitializeAndCompleteStartupAsync()
+    {
+        ShowRecoveryCover();
+        if (!await _webRecoveryGate.WaitAsync(0))
+        {
+            if (_webControlNeedsRecreation && Interlocked.CompareExchange(ref _webRecoveryRetryScheduled, 1, 0) == 0)
+                _ = RetryWebRecoveryWhenIdleAsync();
+            return;
+        }
+        int attempt = 0;
         try
         {
-            await InitializeWebViewAsync();
-            if (_settings.CheckUpdatesOnStartup) _ = CheckForUpdatesAsync(silent: true);
-            var saved = _savedCredentials.Load();
-            _saveLogin = saved.HasValue;
-            string? sessionUser = await _proton.GetStoredUsernameAsync();
-            if (!string.IsNullOrWhiteSpace(sessionUser))
+            while (!_shutdownInProgress && !_webRecoveryCancellation.IsCancellationRequested)
             {
-                _username = sessionUser;
-                await LoadAccountAndServersAsync(sessionUser);
+                try
+                {
+                    if (attempt > 0)
+                        ShowRecoveryCover();
+                    if (_webControlNeedsRecreation)
+                        RecreateWebViewControl();
+                    var saved = _savedCredentials.Load();
+                    _saveLogin = saved.HasValue;
+                    string? sessionUser = await _proton.GetStoredUsernameAsync();
+                    bool restoreSavedCredentials = string.IsNullOrWhiteSpace(sessionUser) && saved.HasValue;
+                    string? initialUser = !string.IsNullOrWhiteSpace(sessionUser) ? sessionUser : restoreSavedCredentials ? saved!.Value.Username : null;
+                    if (initialUser is not null)
+                    {
+                        _username = initialUser;
+                        _busy = true;
+                        _serverSummary = restoreSavedCredentials ? "Autenticando…" : "Carregando servidores disponíveis…";
+                    }
+                    await InitializeWebViewAsync();
+                    if (_startupCompleted)
+                    {
+                        await PushWebStateAsync();
+                        RevealStartupWindow();
+                        return;
+                    }
+
+                    _startupCompleted = true;
+                    try
+                    {
+                        if (_settings.CheckUpdatesOnStartup) _ = CheckForUpdatesAsync(silent: true, showStartupPrompt: true);
+                        if (!string.IsNullOrWhiteSpace(sessionUser))
+                        {
+                            _username = sessionUser;
+                            _serverSummary = "Carregando servidores disponíveis…";
+                            await PushWebStateAsync();
+                            RevealStartupWindow();
+                            await LoadAccountAndServersAsync(sessionUser);
+                        }
+                        else if (restoreSavedCredentials && saved is { } credentials)
+                        {
+                            await PushWebStateAsync();
+                            RevealStartupWindow();
+                            var login = await _proton.LoginAsync(credentials.Username, credentials.Password);
+                            if (login.Success)
+                            {
+                                _waitingForTwoFactor = false;
+                                _waitingForCaptcha = false;
+                                _loginHint = "";
+                                await LoadAccountAndServersAsync(credentials.Username);
+                            }
+                            else
+                            {
+                                _username = "";
+                                _loginHint = credentials.Username;
+                                _saveLogin = true;
+                                _waitingForTwoFactor = login.Code == "TWO_FACTOR_REQUIRED";
+                                _waitingForCaptcha = login.CaptchaUrl is not null || login.Code?.Contains("CAPTCHA", StringComparison.OrdinalIgnoreCase) == true;
+                                _loginError = await FriendlyLoginErrorAsync($"{login.Code} {login.Error ?? "Não foi possível restaurar a sessão Proton."}");
+                                _busy = false;
+                                await PushWebStateAsync();
+                                if (_waitingForCaptcha) OpenProtonCaptcha(login.CaptchaUrl);
+                            }
+                        }
+                        else
+                        {
+                            _username = "";
+                            await PushWebStateAsync();
+                            RevealStartupWindow();
+                        }
+                        ApplyStartMinimized();
+                    }
+                    catch (Exception ex)
+                    {
+                        _loginError = $"A interface abriu, mas não foi possível restaurar os dados da sessão: {ex.Message}";
+                        await PushWebStateAsync();
+                    }
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    attempt++;
+                    int delaySeconds = _webControlNeedsRecreation ? 0 : Math.Min(attempt, 3);
+                    ShowRecoveryCover();
+                    Debug.WriteLine($"Falha ao inicializar a interface WebView2; nova tentativa em {delaySeconds}s: {ex}");
+                    try { if (delaySeconds > 0) await Task.Delay(TimeSpan.FromSeconds(delaySeconds), _webRecoveryCancellation.Token); }
+                    catch (OperationCanceledException) { return; }
+                }
             }
-            await PushWebStateAsync();
-            ApplyStartMinimized();
         }
-        catch (Exception ex)
+        finally { _webRecoveryGate.Release(); }
+    }
+
+    private async Task RetryWebRecoveryWhenIdleAsync()
+    {
+        try
         {
-            MessageBox.Show($"Não foi possível iniciar a interface WebView2. Verifique se o Microsoft Edge WebView2 Runtime está instalado.\n\n{ex.Message}", "GVPN", MessageBoxButton.OK, MessageBoxImage.Error);
+            while (!_shutdownInProgress && !_webRecoveryCancellation.IsCancellationRequested && _webControlNeedsRecreation)
+            {
+                await Task.Delay(150, _webRecoveryCancellation.Token);
+                if (_webRecoveryGate.CurrentCount > 0)
+                    await InitializeAndCompleteStartupAsync();
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally { Interlocked.Exchange(ref _webRecoveryRetryScheduled, 0); }
+    }
+
+    private void ShowRecoveryCover()
+    {
+        StartupFallback.Visibility = Visibility.Visible;
+        ShowInTaskbar = true;
+        Opacity = 1;
+    }
+
+    private void RecreateWebViewControl()
+    {
+        WebView2? failedView = AppWebView;
+        AppWebView = null;
+        if (failedView is not null)
+        {
+            WebViewHost.Children.Remove(failedView);
+            try { failedView.Dispose(); }
+            catch (ObjectDisposedException) { }
+        }
+        _webMessageHandlerRegistered = false;
+        _webProcessFailureHandlerRegistered = false;
+        _webControlNeedsRecreation = false;
+    }
+
+    private WebView2 CreateWebViewControl()
+    {
+        var view = new WebView2();
+        WebViewHost.Children.Add(view);
+        AppWebView = view;
+        return view;
+    }
+
+    private void RevealStartupWindow()
+    {
+        if (_webUiRendered)
+        {
+            StartupFallback.Visibility = Visibility.Collapsed;
+            ShowInTaskbar = true;
+            Opacity = 1;
         }
     }
 
@@ -171,22 +327,59 @@ public partial class MainWindow : Window
     {
         string webViewDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GVPN", "WebView2");
         Directory.CreateDirectory(webViewDataFolder);
-        var webViewEnvironment = await CoreWebView2Environment.CreateAsync(userDataFolder: webViewDataFolder);
-        await AppWebView.EnsureCoreWebView2Async(webViewEnvironment);
-        AppWebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-        AppWebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-        AppWebView.CoreWebView2.WebMessageReceived += WebView_WebMessageReceived;
-        string html = await EmbeddedResources.ReadTextAsync("GVPN.Embedded.Web.index.html");
-        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        WebView2 webView = AppWebView ?? CreateWebViewControl();
+        if (webView.CoreWebView2 is null)
+        {
+            var webViewEnvironment = await CoreWebView2Environment.CreateAsync(userDataFolder: webViewDataFolder);
+            await webView.EnsureCoreWebView2Async(webViewEnvironment);
+        }
+        CoreWebView2 core = webView.CoreWebView2 ?? throw new InvalidOperationException("O WebView2 não foi inicializado.");
+        core.Settings.AreDefaultContextMenusEnabled = false;
+        core.Settings.AreDevToolsEnabled = false;
+        if (!_webMessageHandlerRegistered)
+        {
+            core.WebMessageReceived += WebView_WebMessageReceived;
+            _webMessageHandlerRegistered = true;
+        }
+        if (!_webProcessFailureHandlerRegistered)
+        {
+            core.ProcessFailed += (_, args) =>
+            {
+                if (args.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited))
+                    return;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_shutdownInProgress) return;
+                    _webControlNeedsRecreation = true;
+                    ShowRecoveryCover();
+                    _ = InitializeAndCompleteStartupAsync();
+                }));
+            };
+            _webProcessFailureHandlerRegistered = true;
+        }
+        _embeddedHtml ??= await EmbeddedResources.ReadTextAsync("GVPN.Embedded.Web.index.html");
+        _webUiRendered = false;
+        _webUiReadySource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnLoaded(object? _, CoreWebView2NavigationCompletedEventArgs args)
         {
-            AppWebView.NavigationCompleted -= OnLoaded;
-            if (args.IsSuccess) loaded.TrySetResult();
+            webView.NavigationCompleted -= OnLoaded;
+            if (args.IsSuccess) loaded.TrySetResult(true);
             else loaded.TrySetException(new InvalidOperationException($"O WebView2 não carregou a interface (código {args.WebErrorStatus})."));
         }
-        AppWebView.NavigationCompleted += OnLoaded;
-        AppWebView.NavigateToString(html);
+        webView.NavigationCompleted += OnLoaded;
+        webView.NavigateToString(CreateInitialHtml());
+        Task timeout = Task.Delay(TimeSpan.FromSeconds(30));
+        if (await Task.WhenAny(loaded.Task, timeout) != loaded.Task)
+        {
+            webView.NavigationCompleted -= OnLoaded;
+            throw new TimeoutException("A interface WebView2 não respondeu em 30 segundos.");
+        }
         await loaded.Task;
+        Task renderTimeout = Task.Delay(TimeSpan.FromSeconds(12));
+        if (await Task.WhenAny(_webUiReadySource.Task, renderTimeout) != _webUiReadySource.Task)
+            throw new TimeoutException("A interface ainda não confirmou a renderização.");
+        await _webUiReadySource.Task;
     }
 
     private async void WebView_WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -199,11 +392,29 @@ public partial class MainWindow : Window
             if (_busy && (action is "connect" or "disconnect" or "refresh" or "login")) return;
             switch (action)
             {
+                case "ui-ready":
+                    _webUiRendered = true;
+                    _webUiReadySource?.TrySetResult(true);
+                    RevealStartupWindow();
+                    break;
+                case "ui-render-error":
+                    Debug.WriteLine($"Falha ao renderizar a interface GVPN: {ReadString(root, "message")}");
+                    break;
                 case "login": await LoginAsync(root); break;
                 case "create-account": OpenProtonSignup(); break;
                 case "select-server": await SelectServerAsync(ReadString(root, "name")); break;
-                case "sort": _sort = ReadString(root, "value"); await PushWebStateAsync(); break;
-                case "region": _region = ReadString(root, "value"); await PushWebStateAsync(); break;
+                case "sort":
+                    _sort = ReadString(root, "value");
+                    _settings.ServerSort = _sort;
+                    PersistViewPreferences();
+                    await PushWebStateAsync();
+                    break;
+                case "region":
+                    _region = ReadString(root, "value");
+                    _settings.ServerRegion = _region;
+                    PersistViewPreferences();
+                    await PushWebStateAsync();
+                    break;
                 case "connect": case "disconnect": await ToggleConnectionAsync(); break;
                 case "refresh": await RefreshServersAsync(); break;
                 case "add-app": AddSplitApp(); await PushWebStateAsync(); break;
@@ -211,6 +422,7 @@ public partial class MainWindow : Window
                 case "logout": await LogoutAsync(); break;
                 case "update-setting": await UpdateSettingAsync(root); break;
                 case "check-updates": await CheckForUpdatesAsync(silent: false); break;
+                case "dismiss-update": _showStartupUpdatePrompt = false; await PushWebStateAsync(); break;
                 case "open-update": OpenLatestRelease(); break;
                 case "update-app": await DownloadAndInstallUpdateAsync(); break;
                 case "account": ShowAccount(); break;
@@ -237,6 +449,7 @@ public partial class MainWindow : Window
             return;
         }
         _busy = true; _loginError = "";
+        _loginHint = username;
         _saveLogin = ReadBool(root, "saveLogin");
         if (!_saveLogin) _savedCredentials.Delete();
         await PushWebStateAsync();
@@ -253,7 +466,7 @@ public partial class MainWindow : Window
                     _waitingForCaptcha = true;
                     OpenProtonCaptcha(result.CaptchaUrl);
                 }
-                _loginError = FriendlyLoginError(result.Error ?? "Não foi possível autenticar a conta Proton.");
+                _loginError = await FriendlyLoginErrorAsync($"{result.Code} {result.Error ?? "Não foi possível autenticar a conta Proton."}");
                 return;
             }
 
@@ -261,10 +474,11 @@ public partial class MainWindow : Window
             else _savedCredentials.Delete();
             _waitingForTwoFactor = false; _waitingForCaptcha = false;
             _username = username;
+            _loginHint = "";
             await LoadAccountAndServersAsync(username);
             ApplyStartMinimized();
         }
-        catch (Exception ex) { _loginError = FriendlyLoginError(ex.Message); }
+        catch (Exception ex) { _loginError = await FriendlyLoginErrorAsync(ex.Message); }
         finally { _busy = false; await PushWebStateAsync(); }
     }
 
@@ -275,18 +489,80 @@ public partial class MainWindow : Window
         await PushWebStateAsync();
         try
         {
-            var result = await _proton.LoadServersAsync(username);
-            if (!result.Success) { _serverSummary = result.Message; _loginError = result.Message; return; }
+            var result = await _proton.LoadServersAsync(username, PublishServerProgressAsync);
+            if (!result.Success && IsExpiredProtonSession(result.Message))
+            {
+                var saved = _savedCredentials.Load();
+                if (saved is { } credentials && string.Equals(credentials.Username, username, StringComparison.OrdinalIgnoreCase))
+                {
+                    _serverSummary = "A sessão Proton expirou. Tentando entrar novamente…";
+                    await PushWebStateAsync();
+                    var login = await _proton.LoginAsync(credentials.Username, credentials.Password);
+                    if (login.Success)
+                    {
+                        _waitingForTwoFactor = false;
+                        _waitingForCaptcha = false;
+                        _loginHint = "";
+                        result = await _proton.LoadServersAsync(username, PublishServerProgressAsync);
+                    }
+                    else
+                    {
+                        _username = "";
+                        _loginHint = username;
+                        _saveLogin = true;
+                        _waitingForTwoFactor = login.Code == "TWO_FACTOR_REQUIRED";
+                        _waitingForCaptcha = login.CaptchaUrl is not null || login.Code?.Contains("CAPTCHA", StringComparison.OrdinalIgnoreCase) == true;
+                        _loginError = await FriendlyLoginErrorAsync($"{login.Code} {login.Error ?? "Não foi possível renovar a sessão Proton. Entre novamente."}");
+                        _serverSummary = _loginError;
+                        _servers.Clear();
+                        if (_waitingForCaptcha) OpenProtonCaptcha(login.CaptchaUrl);
+                        return;
+                    }
+                }
+                else
+                {
+                    _username = "";
+                    _loginHint = username;
+                    _serverSummary = "A sessão Proton expirou. Entre novamente para carregar os servidores.";
+                    _loginError = _serverSummary;
+                    _servers.Clear();
+                    return;
+                }
+            }
+            if (!result.Success)
+            {
+                _serverSummary = result.Message;
+                _loginError = result.Message;
+                return;
+            }
             _username = username;
+            _loginHint = "";
             _servers = result.Servers;
             _isFree = result.IsFree;
-            if (!_servers.Any(s => s.Name == _selectedServer)) _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
+            if (!_tunnel.IsConnected || !_servers.Any(s => s.Name == _selectedServer))
+                _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
             _serverSummary = result.Message;
             _loginError = "";
             _connectedServer = null;
             _connectionStatus = _tunnel.IsConnected ? "VPN CONECTADA" : "VPN DESCONECTADA";
         }
+        catch (Exception ex)
+        {
+            _serverSummary = _servers.Count > 0
+                ? $"{_servers.Count} servidores carregados; não foi possível concluir a medição de ping: {ex.Message}"
+                : await FriendlyLoginErrorAsync(ex.Message);
+            _loginError = _serverSummary;
+        }
         finally { _busy = false; await PushWebStateAsync(); }
+    }
+
+    private async Task PublishServerProgressAsync(IReadOnlyList<ProtonServer> servers)
+    {
+        _servers = servers.ToList();
+        if (!_servers.Any(server => server.Name == _selectedServer))
+            _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
+        _serverSummary = $"Lista e latências carregadas para {_servers.Count} servidores.";
+        await PushWebStateAsync();
     }
 
     private async Task RefreshServersAsync()
@@ -296,10 +572,11 @@ public partial class MainWindow : Window
         await PushWebStateAsync();
         try
         {
-            var result = await _proton.LoadServersAsync(_username);
+            var result = await _proton.LoadServersAsync(_username, PublishServerProgressAsync);
             if (!result.Success) { _serverSummary = result.Message; return; }
             _servers = result.Servers; _isFree = result.IsFree; _serverSummary = result.Message;
-            if (!_servers.Any(s => s.Name == _selectedServer)) _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
+            if (!_tunnel.IsConnected || !_servers.Any(s => s.Name == _selectedServer))
+                _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
         }
         catch (Exception ex) { _serverSummary = ex.Message; }
         finally { _busy = false; await PushWebStateAsync(); }
@@ -368,10 +645,12 @@ public partial class MainWindow : Window
         _connectedServer = server;
         _serverSummary = autoReconnect ? $"Gerando um novo perfil para o servidor {server.Name}…" : "Solicitando o perfil WireGuard à Proton…";
         await PushWebStateAsync();
+        using var connectionAttempt = new CancellationTokenSource();
+        _connectionAttemptCancellation = connectionAttempt;
         try
         {
             RefreshDiscordSplitAppPaths();
-            var generated = await _proton.GenerateProfileAsync(_username, server);
+            var generated = await _proton.GenerateProfilesAsync(_username, server);
             if (!generated.Success) { _connectionStatus = "FALHA AO GERAR PERFIL"; _serverSummary = generated.Message; _connectedServer = null; return; }
 
             if (!_tunnel.HasWireSock && autoReconnect && _tunneledApps.Count > 0)
@@ -384,14 +663,7 @@ public partial class MainWindow : Window
 
             if (!_tunnel.HasWireSock && !autoReconnect)
             {
-                var installChoice = MessageBox.Show(this,
-                    "O WireSock SDK é necessário para o Split Tunneling e permite que o GVPN use o WireSock para a conexão completa.\n\n" +
-                    "O GVPN vai abrir o WinGet oficial para baixar e instalar NTKERNEL.WireSockVPNClientCLI. Você poderá revisar e aceitar os termos do WinGet e do fornecedor na janela que será aberta.\n\n" +
-                    "O WireSock é gratuito para uso pessoal, educacional e sem fins lucrativos; uso comercial exige licença Pro.\n\n" +
-                    "Deseja instalar agora?",
-                    "Instalar dependência WireSock", MessageBoxButton.YesNo, MessageBoxImage.Question);
-
-                if (installChoice == MessageBoxResult.Yes)
+                if (WireSockInstallDialog.Confirm(this))
                 {
                     _connectionStatus = "INSTALANDO WIRESOCK…";
                     _serverSummary = "O WinGet está instalando o WireSock SDK. A janela do instalador pode solicitar sua confirmação.";
@@ -414,15 +686,65 @@ public partial class MainWindow : Window
                 }
             }
 
-            _connectionStatus = autoReconnect ? $"RECONEXÃO AUTOMÁTICA ({reconnectAttempt}/5)…" : "INICIANDO TÚNEL VPN…";
+            _connectionStatus = "PREPARANDO CONEXÃO…";
+            _serverSummary = "Verificando a conexão de internet antes de iniciar o túnel…";
             await PushWebStateAsync();
-            var connected = await _tunnel.ConnectAsync(_proton.ProfileFile, _tunneledApps);
-            if (!connected.Success) { _connectionStatus = "FALHA NA CONEXÃO"; _serverSummary = connected.StatusMessage; _connectedServer = null; return; }
+            var probe = await NetworkTunnelManager.CaptureProbeTargetAsync(connectionAttempt.Token);
+            if (probe is null)
+            {
+                _connectionStatus = "FALHA NA CONEXÃO";
+                _serverSummary = "Não foi possível verificar sua conexão de internet. Confira a rede e tente novamente.";
+                _connectedServer = null;
+                return;
+            }
+
+            (bool Success, string StatusMessage) connected = (false, "Nenhum endpoint WireGuard foi testado.");
+            for (int i = 0; i < generated.ProfilePaths.Count; i++)
+            {
+                _connectionStatus = autoReconnect
+                    ? $"RECONEXÃO AUTOMÁTICA ({reconnectAttempt}/5)…"
+                    : generated.ProfilePaths.Count > 1 ? $"TESTANDO ENDPOINT ({i + 1}/{generated.ProfilePaths.Count})…" : "INICIANDO TÚNEL VPN…";
+                _serverSummary = i == 0
+                    ? "Validando a conexão WireGuard com a Proton…"
+                    : $"O endpoint anterior não confirmou a conexão. Tentando outra rota do servidor {server.Name}…";
+                await PushWebStateAsync();
+                if (connectionAttempt.IsCancellationRequested) break;
+                connected = await _tunnel.ConnectAsync(generated.ProfilePaths[i], _tunneledApps, probe, connectionAttempt.Token);
+                if (connected.Success)
+                {
+                    foreach (string unusedProfile in generated.ProfilePaths.Where(path => !string.Equals(path, generated.ProfilePaths[i], StringComparison.OrdinalIgnoreCase)))
+                        try { File.Delete(unusedProfile); } catch (IOException) { }
+                    break;
+                }
+            }
+            if (!connected.Success)
+            {
+                foreach (string failedProfile in generated.ProfilePaths)
+                    try { File.Delete(failedProfile); } catch (IOException) { }
+                _connectionStatus = "FALHA NA CONEXÃO";
+                _serverSummary = generated.ProfilePaths.Count > 1
+                    ? $"Nenhum dos {generated.ProfilePaths.Count} endpoints WireGuard deste servidor confirmou a saída pela VPN. Último erro: {connected.StatusMessage}"
+                    : connected.StatusMessage;
+                _connectedServer = null;
+                return;
+            }
             _connectionStatus = "VPN CONECTADA"; _connectedAt = DateTime.Now; _connectionTimer.Start();
-            _serverSummary = connected.StatusMessage;
+            _serverSummary = generated.ProfilePaths.Count > 1
+                ? $"Conectado após validar um dos {generated.ProfilePaths.Count} endpoints. {connected.StatusMessage}"
+                : connected.StatusMessage;
+        }
+        catch (OperationCanceledException) when (connectionAttempt.IsCancellationRequested)
+        {
+            _connectionStatus = "VPN DESCONECTADA";
+            _connectedServer = null;
         }
         catch (Exception ex) { _connectionStatus = "FALHA NA CONEXÃO"; _serverSummary = ex.Message; _connectedServer = null; }
-            finally { if (!autoReconnect) _busy = false; await PushWebStateAsync(); }
+        finally
+        {
+            if (ReferenceEquals(_connectionAttemptCancellation, connectionAttempt)) _connectionAttemptCancellation = null;
+            if (!autoReconnect) _busy = false;
+            if (!_shutdownInProgress) await PushWebStateAsync();
+        }
     }
 
     private async Task HandleConnectionLostAsync(string message)
@@ -515,7 +837,7 @@ public partial class MainWindow : Window
         {
             if (_tunnel.IsConnected) await _tunnel.DisconnectAsync(_proton.ProfileFile);
             _proton.ClearSession();
-            _username = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
+            _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
             _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
             _waitingForTwoFactor = false; _waitingForCaptcha = false; _loginError = ""; _serverSummary = "";
         }
@@ -710,8 +1032,10 @@ public partial class MainWindow : Window
         if (_settings.CloseToTray) InitializeTrayIcon(); else { _trayIcon?.Dispose(); _trayIcon = null; }
     }
 
-    private async Task CheckForUpdatesAsync(bool silent)
+    private async Task<bool> CheckForUpdatesAsync(bool silent, bool showStartupPrompt = false)
     {
+        bool checkSucceeded = false;
+        if (showStartupPrompt) _showStartupUpdatePrompt = false;
         _updateStatus = "Verificando atualizações no GitHub…";
         if (!silent) await PushWebStateAsync();
         try
@@ -727,7 +1051,7 @@ public partial class MainWindow : Window
                 _updateStatus = $"GitHub respondeu HTTP {(int)response.StatusCode} ({response.ReasonPhrase}). Tente novamente mais tarde.";
                 Debug.WriteLine($"Falha ao verificar atualizações: HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).");
                 await PushWebStateAsync();
-                return;
+                return false;
             }
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -755,11 +1079,13 @@ public partial class MainWindow : Window
             bool hasLatest = Version.TryParse(_latestVersion, out var latestVersion);
             if (!hasCurrent || !hasLatest) throw new InvalidDataException($"Não foi possível interpretar as versões (instalada: {current}; GitHub: {tag}).");
             _updateAvailable = hasCurrent && hasLatest && latestVersion! > currentVersion!;
+            if (showStartupPrompt) _showStartupUpdatePrompt = _updateAvailable;
             _updateStatus = _updateAvailable
                 ? string.IsNullOrWhiteSpace(_latestAssetDownloadUrl) || string.IsNullOrWhiteSpace(_latestAssetSha256)
                     ? $"A versão {_latestVersion} está disponível, mas o executável ou seu SHA-256 não foi publicado corretamente."
                     : $"Nova versão {_latestVersion} disponível (instalada: {currentVersion})."
                 : $"Você está usando a versão mais recente ({current?.ToString(3) ?? "desconhecida"}).";
+            checkSucceeded = true;
         }
         catch (Exception ex)
         {
@@ -775,6 +1101,7 @@ public partial class MainWindow : Window
             Debug.WriteLine($"Falha ao verificar atualizações: {ex.Message}");
         }
         await PushWebStateAsync();
+        return checkSucceeded;
     }
 
     private async Task DownloadAndInstallUpdateAsync()
@@ -800,6 +1127,7 @@ public partial class MainWindow : Window
         }
 
         _updateApplying = true;
+        _showStartupUpdatePrompt = false;
         _updateStatus = $"Baixando a versão {_latestVersion}… O GVPN será reiniciado para substituir o executável.";
         await PushWebStateAsync();
         string? stagedPath = null;
@@ -876,7 +1204,21 @@ public partial class MainWindow : Window
     {
         try { if (File.Exists(_settingsFile)) _settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_settingsFile)) ?? new(); }
         catch { _settings = new(); }
+        _sort = _settings.ServerSort is "Ordem alfabética" or "Região" or "Ping (menor primeiro)"
+            ? _settings.ServerSort
+            : "Ordem alfabética";
+        _region = _settings.ServerRegion ?? "";
         if (_settings.StartWithWindows) SetStartWithWindows(true);
+    }
+
+    private void PersistViewPreferences()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_settingsFile)!);
+            File.WriteAllText(_settingsFile, JsonSerializer.Serialize(_settings, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex) { Debug.WriteLine($"Falha ao salvar as preferências da lista de servidores: {ex}"); }
     }
 
     private void SetStartWithWindows(bool enabled)
@@ -899,7 +1241,7 @@ public partial class MainWindow : Window
     private void ApplyStartMinimized()
     {
         if (!_settings.StartMinimized && !Environment.GetCommandLineArgs().Contains("--minimized", StringComparer.OrdinalIgnoreCase)) return;
-        if (_settings.CloseToTray) HideToTray(); else WindowState = WindowState.Minimized;
+        WindowState = WindowState.Minimized;
     }
 
     private void InitializeTrayIcon()
@@ -933,8 +1275,7 @@ public partial class MainWindow : Window
     private void HideToTray() { if (_trayIcon == null) InitializeTrayIcon(); Hide(); }
     private void ShowFromTray() { Show(); WindowState = WindowState.Normal; Activate(); }
     private void ExitFromTray() { _allowExit = true; _trayIcon?.Dispose(); _trayIcon = null; Close(); }
-    private void MainWindow_StateChanged(object? sender, EventArgs e) { if (WindowState == WindowState.Minimized && _settings.CloseToTray) HideToTray(); }
-    private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_settings.CloseToTray && !_allowExit)
         {
@@ -954,22 +1295,34 @@ public partial class MainWindow : Window
         if (_shutdownInProgress) return;
 
         _shutdownInProgress = true;
+        _webRecoveryCancellation.Cancel();
         _autoReconnectCancellation?.Cancel();
+        _connectionAttemptCancellation?.Cancel();
+        Hide();
+        ShowInTaskbar = false;
+        _ = CompleteShutdownAsync();
+    }
+
+    private async Task CompleteShutdownAsync()
+    {
         try
         {
-            await _tunnel.DisconnectAsync(_proton.ProfileFile);
+            await Task.Run(() => _tunnel.DisconnectAsync(_proton.ProfileFile));
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Falha ao encerrar o túnel WireSock durante a saída: {ex}");
+            Debug.WriteLine($"Falha ao encerrar o túnel durante a saída: {ex}");
         }
         finally
         {
-            _shutdownComplete = true;
-            _allowExit = true;
-            _trayIcon?.Dispose();
-            _trayIcon = null;
-            Close();
+            await Dispatcher.InvokeAsync(() =>
+            {
+                _shutdownComplete = true;
+                _allowExit = true;
+                _trayIcon?.Dispose();
+                _trayIcon = null;
+                Close();
+            });
         }
     }
 
@@ -989,21 +1342,46 @@ public partial class MainWindow : Window
 
     private static string FriendlyLoginError(string value)
     {
-        if (value.Contains("5003", StringComparison.OrdinalIgnoreCase) ||
-            value.Contains("APP_VERSION_BAD", StringComparison.OrdinalIgnoreCase))
-            return "A Proton recusou a versão de autenticação usada pelo GVPN (erro 5003). Atualize o GVPN para a versão mais recente e tente novamente. Se já estiver atualizado, aguarde uma atualização do componente de autenticação.";
-
         if (value.Contains("temporary Proton session operation failure", StringComparison.OrdinalIgnoreCase))
             return "A Proton não respondeu neste momento. Isso não significa que sua senha esteja errada. Verifique a conexão e tente novamente em instantes.";
 
         return value;
     }
+
+    private async Task<string> FriendlyLoginErrorAsync(string value)
+    {
+        bool isVersionError = value.Contains("5003", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("APP_VERSION_BAD", StringComparison.OrdinalIgnoreCase);
+        if (!isVersionError) return FriendlyLoginError(value);
+
+        bool verifiedLatest = await CheckForUpdatesAsync(silent: true);
+        string installedVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "desconhecida";
+        if (!verifiedLatest)
+            return "A Proton recusou a versão do componente de autenticação (erro 5003). Não foi possível confirmar se há uma atualização do GVPN; tente verificar em Configurações > Atualizações quando a conexão voltar.";
+
+        if (_updateAvailable)
+            return $"A Proton recusou a versão do componente de autenticação (erro 5003). O GVPN instalado (v{installedVersion}) está desatualizado; atualize para a versão {_latestVersion} em Configurações > Atualizações.";
+
+        return $"A Proton recusou a versão do componente de autenticação (erro 5003), mas o GVPN v{installedVersion} já está atualizado. Não há atualização do app disponível; este erro depende de uma atualização do componente de autenticação.";
+    }
+
+    private static bool IsExpiredProtonSession(string message) =>
+        message.Contains("expirad", StringComparison.OrdinalIgnoreCase) &&
+        (message.Contains("encontrad", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("not found", StringComparison.OrdinalIgnoreCase));
+
     private static string ReadString(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
     private static bool ReadBool(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     private async Task PushWebStateAsync()
     {
         if (AppWebView?.CoreWebView2 == null) return;
+        AppWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "state", state = BuildWebState() }));
+        await Task.CompletedTask;
+    }
+
+    private object BuildWebState()
+    {
         var saved = _savedCredentials.Load();
         var servers = _servers.Select(s =>
         {
@@ -1015,6 +1393,7 @@ public partial class MainWindow : Window
         var state = new
         {
             authenticated = !string.IsNullOrWhiteSpace(_username), username = _username,
+            loginHint = _loginHint, savedUsername = saved?.Username ?? "",
             saveLogin = _saveLogin || saved.HasValue, savedPassword = saved?.Password ?? "",
             error = _loginError, busy = _busy, twoFactor = _waitingForTwoFactor, captcha = _waitingForCaptcha,
             plan = _isFree ? "Plano Free" : "Plano Premium", connected = _tunnel.IsConnected,
@@ -1025,13 +1404,22 @@ public partial class MainWindow : Window
             settingsSaveRevision = _settingsSaveRevision, settingsSaveError = _settingsSaveError,
             currentVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "—",
             checkUpdatesOnStartup = _settings.CheckUpdatesOnStartup, updateAvailable = _updateAvailable,
+            showStartupUpdatePrompt = _showStartupUpdatePrompt,
             updateCanInstall = _updateAvailable && !string.IsNullOrWhiteSpace(_latestAssetDownloadUrl) && !string.IsNullOrWhiteSpace(_latestAssetSha256),
             updateApplying = _updateApplying,
             updateStatus = _updateStatus, latestVersion = _latestVersion,
             statusText = _serverSummary
         };
-        AppWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "state", state }));
-        await Task.CompletedTask;
+        return state;
+    }
+
+    private string CreateInitialHtml()
+    {
+        string html = _embeddedHtml ?? throw new InvalidOperationException("A interface do GVPN não foi carregada.");
+        string initialState = JsonSerializer.Serialize(BuildWebState());
+        string bootstrap = $"<script>window.gvpn?.render({initialState});</script>";
+        int closingBody = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+        return closingBody < 0 ? html + bootstrap : html.Insert(closingBody, bootstrap);
     }
 
     private sealed class AppSettings
@@ -1041,5 +1429,7 @@ public partial class MainWindow : Window
         public bool CloseToTray { get; set; }
         public bool CheckUpdatesOnStartup { get; set; } = true;
         public bool AutoReconnect { get; set; }
+        public string ServerSort { get; set; } = "Ordem alfabética";
+        public string ServerRegion { get; set; } = "";
     }
 }

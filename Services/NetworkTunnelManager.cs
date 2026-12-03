@@ -87,7 +87,7 @@ namespace GVPN.Services
             }
         }
 
-        public async Task<(bool Success, string StatusMessage)> ConnectAsync(string configPath, IReadOnlyList<string>? tunneledApps = null)
+        public async Task<(bool Success, string StatusMessage)> ConnectAsync(string configPath, IReadOnlyList<string>? tunneledApps = null, TunnelProbeTarget? probe = null, CancellationToken cancellationToken = default)
         {
             if (IsConnected) return (true, "Túnel WireGuard ativo.");
             if (string.IsNullOrWhiteSpace(configPath) || !File.Exists(configPath))
@@ -96,7 +96,7 @@ namespace GVPN.Services
             try
             {
                 ValidateConfig(await File.ReadAllTextAsync(configPath));
-                var probe = await CaptureProbeTargetAsync();
+                probe ??= await CaptureProbeTargetAsync(cancellationToken);
                 if (probe is null)
                     return (false, "Não foi possível confirmar o acesso à internet antes da VPN. Verifique a conexão e tente novamente.");
 
@@ -106,7 +106,7 @@ namespace GVPN.Services
                 {
                     _activeConfigPath = configPath;
                     _activeProbe = probe;
-                    var result = await ConnectWithWireSockAsync(configPath, tunneledApps ?? Array.Empty<string>());
+                    var result = await ConnectWithWireSockAsync(configPath, tunneledApps ?? Array.Empty<string>(), cancellationToken);
                     if (!result.Success)
                     {
                         await DisconnectAsync(configPath);
@@ -115,7 +115,7 @@ namespace GVPN.Services
                             ? "A conexão normal com a internet foi restaurada."
                             : "Não foi possível confirmar a restauração da internet; reinicie a conexão de rede do Windows."));
                     }
-                    var verification = await VerifyTunnelAsync(probe);
+                    var verification = await VerifyTunnelAsync(probe, cancellationToken);
                     if (verification.Success)
                     {
                         StartConnectionHealthMonitor(configPath, probe);
@@ -146,7 +146,7 @@ namespace GVPN.Services
                         IsTunnelAdapterUp(Path.GetFileNameWithoutExtension(configPath)))
                     {
                         IsConnected = true;
-                        var verification = await VerifyTunnelAsync(probe);
+                        var verification = await VerifyTunnelAsync(probe, cancellationToken);
                         if (verification.Success)
                         {
                             _activeConfigPath = configPath;
@@ -232,7 +232,7 @@ namespace GVPN.Services
             }
         }
 
-        private async Task<(bool Success, string StatusMessage)> ConnectWithWireSockAsync(string configPath, IReadOnlyList<string> tunneledApps)
+        private async Task<(bool Success, string StatusMessage)> ConnectWithWireSockAsync(string configPath, IReadOnlyList<string> tunneledApps, CancellationToken cancellationToken)
         {
             string effectiveConfig = configPath;
             if (tunneledApps.Count > 0)
@@ -283,7 +283,7 @@ namespace GVPN.Services
             }
             _ = process.StandardOutput.ReadToEndAsync();
             _ = process.StandardError.ReadToEndAsync();
-            await Task.Delay(TimeSpan.FromSeconds(3));
+            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
             if (process.HasExited)
             {
                 int exitCode = process.ExitCode;
@@ -299,7 +299,7 @@ namespace GVPN.Services
                 : "WireSock conectado em túnel completo; IPv6 segue pelo perfil Proton e nenhuma configuração IPv6 do Windows foi alterada.");
         }
 
-        private sealed record TunnelProbeTarget(IPAddress Address, string BaselineIp);
+        public sealed record TunnelProbeTarget(IPAddress Address, string BaselineIp);
 
         private const uint JobObjectLimitKillOnJobClose = 0x00002000;
         private const int JobObjectExtendedLimitInformationClass = 9;
@@ -387,15 +387,16 @@ namespace GVPN.Services
             Interlocked.Exchange(ref _wireSockJob, null)?.Dispose();
         }
 
-        private static async Task<TunnelProbeTarget?> CaptureProbeTargetAsync()
+        public static async Task<TunnelProbeTarget?> CaptureProbeTargetAsync(CancellationToken cancellationToken = default)
         {
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 var addresses = await Dns.GetHostAddressesAsync("api.ipify.org", timeout.Token);
                 foreach (var address in addresses.OrderByDescending(address => address.AddressFamily == AddressFamily.InterNetwork))
                 {
-                    string? publicIp = await RequestPublicIpAsync(address, timeout.Token);
+                    string? publicIp = await RequestPublicIpAsync(address, timeout.Token, TimeSpan.FromSeconds(2.5));
                     if (publicIp is not null) return new TunnelProbeTarget(address, publicIp);
                 }
             }
@@ -403,12 +404,15 @@ namespace GVPN.Services
             return null;
         }
 
-        private static async Task<string?> RequestPublicIpAsync(IPAddress address, CancellationToken cancellationToken)
+        private static async Task<string?> RequestPublicIpAsync(IPAddress address, CancellationToken cancellationToken, TimeSpan? requestTimeout = null)
         {
+            TimeSpan timeout = requestTimeout ?? TimeSpan.FromSeconds(5);
+            using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            requestCancellation.CancelAfter(timeout);
             using var handler = new SocketsHttpHandler
             {
                 UseProxy = false,
-                ConnectTimeout = TimeSpan.FromSeconds(4)
+                ConnectTimeout = TimeSpan.FromMilliseconds(Math.Min(2000, timeout.TotalMilliseconds))
             };
             handler.ConnectCallback = async (context, token) =>
             {
@@ -425,28 +429,30 @@ namespace GVPN.Services
                 }
             };
 
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
-            using var response = await client.GetAsync("https://api.ipify.org/", cancellationToken);
+            using var client = new HttpClient(handler) { Timeout = timeout };
+            using var response = await client.GetAsync("https://api.ipify.org/", requestCancellation.Token);
             if (!response.IsSuccessStatusCode) return null;
-            string value = (await response.Content.ReadAsStringAsync(cancellationToken)).Trim();
+            string value = (await response.Content.ReadAsStringAsync(requestCancellation.Token)).Trim();
             return IPAddress.TryParse(value, out var parsed) && parsed.AddressFamily == address.AddressFamily
                 ? parsed.ToString()
                 : null;
         }
 
-        private async Task<(bool Success, string Message)> VerifyTunnelAsync(TunnelProbeTarget probe)
+        private async Task<(bool Success, string Message)> VerifyTunnelAsync(TunnelProbeTarget probe, CancellationToken cancellationToken)
         {
-            for (int attempt = 0; attempt < 5; attempt++)
+            for (int attempt = 0; attempt < 4; attempt++)
             {
                 if (!IsConnected) return (false, "O processo WireSock ou o adaptador encerrou antes de validar o tráfego.");
+                if (cancellationToken.IsCancellationRequested) return (false, "Conexão cancelada.");
                 try
                 {
-                    string? currentIp = await RequestPublicIpAsync(probe.Address, CancellationToken.None);
+                    string? currentIp = await RequestPublicIpAsync(probe.Address, cancellationToken, TimeSpan.FromSeconds(2.5));
                     if (currentIp is not null && !string.Equals(currentIp, probe.BaselineIp, StringComparison.Ordinal))
                         return (true, $"Tráfego verificado pelo túnel (IP de saída {currentIp}).");
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return (false, "Conexão cancelada."); }
                 catch { }
-                if (attempt < 4) await Task.Delay(TimeSpan.FromSeconds(2));
+                if (attempt < 3) await Task.Delay(TimeSpan.FromMilliseconds(500));
             }
 
             return (false, "O túnel iniciou, mas a verificação não confirmou saída de internet pela VPN ou o IP de saída não mudou.");
@@ -540,12 +546,12 @@ namespace GVPN.Services
 
         private static async Task<bool> WaitForNormalInternetAsync(TunnelProbeTarget probe)
         {
-            for (int attempt = 0; attempt < 6; attempt++)
+            for (int attempt = 0; attempt < 4; attempt++)
             {
-                await Task.Delay(TimeSpan.FromSeconds(2));
+                await Task.Delay(TimeSpan.FromMilliseconds(750));
                 try
                 {
-                    string? currentIp = await RequestPublicIpAsync(probe.Address, CancellationToken.None);
+                    string? currentIp = await RequestPublicIpAsync(probe.Address, CancellationToken.None, TimeSpan.FromSeconds(2));
                     if (string.Equals(currentIp, probe.BaselineIp, StringComparison.Ordinal)) return true;
                 }
                 catch { }

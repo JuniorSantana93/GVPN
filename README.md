@@ -2,7 +2,7 @@
 
 Cliente de VPN para Windows com interface WebView2 e integração com uma conta Proton VPN.
 
-> **Projeto comunitário e independente.** GVPN não é afiliado, endossado nem mantido pela Proton AG. A autenticação e a obtenção de configurações usam o componente de terceiros `protonvpn-wg-confgen`, cuja integração com a Proton é baseada em engenharia reversa e pode deixar de funcionar se os serviços da Proton mudarem. Consulte [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) e a licença GPL-3.0 do componente.
+> **Projeto comunitário e independente.** GVPN não é afiliado, endossado nem mantido pela Proton AG. A autenticação e a obtenção de configurações usam uma integração C# mantida neste projeto, baseada nas APIs usadas pelo cliente Proton para Windows. Mudanças nos serviços da Proton podem exigir atualizações do GVPN. Consulte [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Recursos
 
@@ -13,6 +13,8 @@ Cliente de VPN para Windows com interface WebView2 e integração com uma conta 
 - Interface responsiva em português, construída em HTML e WebView2.
 - Perfil WebView2 armazenado em `%LOCALAPPDATA%\GVPN\WebView2`.
 - Verificação de novas versões pelo GitHub ao iniciar, com consulta manual em Configurações.
+
+Veja as novidades da versão 1.1.9 em [CHANGELOG.md](CHANGELOG.md).
 
 ## Requisitos
 
@@ -29,40 +31,24 @@ Na primeira conexão sem WireSock, o GVPN pergunta se pode instalar `NTKERNEL.Wi
 
 ## Obter o aplicativo
 
-Baixe `GVPN.exe` na página [Releases](../../releases/latest). O app é distribuído como um único executável; no primeiro uso, o componente Proton auxiliar é extraído para `%LOCALAPPDATA%\GVPN\bin`.
+Baixe `GVPN.exe` na página [Releases](../../releases/latest). O app é distribuído como um único executável. Os dados da sessão e do aplicativo ficam em `%LOCALAPPDATA%\GVPN`.
 
 ## Compilar
 
-1. Instale o .NET SDK 8 e o Go compatível com `ThirdParty/proton-confgen/go.mod`.
-2. Compile o helper para Windows x64 com a versão oficial atual:
+Instale o .NET SDK 8 em um computador Windows x64 e publique o aplicativo:
 
    ```powershell
-   Push-Location ThirdParty/proton-confgen
-   $versionText = Invoke-RestMethod 'https://raw.githubusercontent.com/ProtonVPN/proton-vpn-gtk-app/stable/versions.yml'
-   $match = [regex]::Match($versionText, '(?m)^version:\s*(\d+\.\d+\.\d+)\s*$')
-   if (-not $match.Success) { throw 'Não foi possível validar a versão atual da Proton.' }
-   $version = $match.Groups[1].Value
-   $env:GOOS = 'windows'
-   $env:GOARCH = 'amd64'
-   $ldflags = "-X 'proton-vpn-wg-confgen/internal/constants.AppVersion=linux-vpn@$version' -X 'proton-vpn-wg-confgen/internal/constants.UserAgent=ProtonVPN/$version (Linux; Ubuntu)'"
-   go build -ldflags $ldflags -o build/proton-confgen.exe ./cmd/protonvpn-wg/main.go
-   Pop-Location
+   dotnet publish .\GVPN.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=true -o .\publish
    ```
 
-3. Publique o app:
-
-   ```powershell
-   dotnet publish .\GVPN.csproj -c Release -r win-x64 --self-contained true -o .\publish
-   ```
-
-O resultado `publish/GVPN.exe` contém a interface, o helper Proton e as dependências .NET. O runtime Evergreen do WebView2 continua sendo um requisito externo.
+O resultado `publish/GVPN.exe` contém a interface e as dependências .NET. O Runtime Evergreen do WebView2 continua sendo um requisito externo.
 
 ## Publicar uma versão
 
-Ao atualizar a versão em `GVPN.csproj` e enviar o commit para `main`, o workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) cria a tag e a release automaticamente. Também aceita tags enviadas manualmente. Em ambos os casos, busca e valida a versão oficial da Proton antes de compilar; se não conseguir validá-la, a publicação é interrompida.
+Ao atualizar a versão em `GVPN.csproj` e enviar o commit para `main`, o workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) cria a tag e a release automaticamente. Também aceita tags enviadas manualmente. Antes de publicar, verifica se a versão Proton registrada em `PROTON_CLIENT_VERSION` corresponde às versões declaradas na integração C# e à release oficial upstream.
 
-O workflow [`.github/workflows/check-proton-version.yml`](.github/workflows/check-proton-version.yml) consulta diariamente a versão oficial. Quando detectar uma versão nova, atualiza o componente, incrementa o patch do GVPN, publica o executável e cria uma release automaticamente. Se a fonte estiver indisponível ou retornar dados inválidos, não altera o projeto nem publica uma versão.
+O workflow [`.github/workflows/check-proton-version.yml`](.github/workflows/check-proton-version.yml) consulta diariamente a versão oficial. Quando detectar uma versão nova, atualiza os identificadores de versão enviados pela integração C#, incrementa o patch do GVPN, publica o executável e cria uma release automaticamente. Se a fonte estiver indisponível ou retornar dados inválidos, não altera o projeto nem publica uma versão.
 
 ## Aviso de segurança e privacidade
 
-As credenciais são enviadas ao helper local para autenticação e a sessão é protegida pelo Windows DPAPI. O GVPN não opera um serviço próprio de VPN; a conexão é estabelecida com a infraestrutura da conta Proton. Revise o código e os avisos de terceiros antes de usar ou redistribuir.
+As credenciais são enviadas diretamente dos componentes do GVPN aos serviços da Proton para autenticação; a sessão salva é protegida pelo Windows DPAPI. O GVPN não opera um serviço próprio de VPN; a conexão é estabelecida com a infraestrutura da conta Proton. Revise o código e os avisos de terceiros antes de usar ou redistribuir.

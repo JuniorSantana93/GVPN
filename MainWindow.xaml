@@ -5,7 +5,29 @@
         Title="GVPN" Height="900" Width="1320" MinHeight="700" MinWidth="1000"
         WindowStartupLocation="CenterScreen" ResizeMode="CanResize"
         Background="#0B1119" Loaded="Window_Loaded">
-    <Grid>
-        <wv2:WebView2 x:Name="AppWebView" />
+    <Grid x:Name="RootGrid">
+        <Grid x:Name="WebViewHost" />
+        <Border x:Name="StartupFallback" Panel.ZIndex="10" Background="#0B1119" Visibility="Visible">
+            <Grid Width="54" Height="54" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Ellipse Stroke="#26384B" StrokeThickness="4" />
+                <Ellipse Stroke="#00D395" StrokeThickness="4" StrokeDashArray="1.2,2.5"
+                         StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                    <Ellipse.RenderTransform>
+                        <RotateTransform x:Name="SpinnerRotation" CenterX="27" CenterY="27" />
+                    </Ellipse.RenderTransform>
+                    <Ellipse.Triggers>
+                        <EventTrigger RoutedEvent="Loaded">
+                            <BeginStoryboard>
+                                <Storyboard RepeatBehavior="Forever">
+                                    <DoubleAnimation Storyboard.TargetName="SpinnerRotation"
+                                                     Storyboard.TargetProperty="Angle"
+                                                     From="0" To="360" Duration="0:0:0.8" />
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                    </Ellipse.Triggers>
+                </Ellipse>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

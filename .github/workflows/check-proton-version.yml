@@ -1,4 +1,4 @@
-name: Atualizar helper Proton automaticamente
+name: Atualizar versão da API Proton no GVPN
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: proton-helper-auto-update
+  group: proton-api-auto-update
   cancel-in-progress: false
 
 jobs:
@@ -29,21 +29,20 @@ jobs:
         id: compare
         shell: pwsh
         run: |
-          $url = 'https://raw.githubusercontent.com/ProtonVPN/proton-vpn-gtk-app/stable/versions.yml'
-          $response = Invoke-WebRequest -Uri $url -TimeoutSec 30
-          if ($response.StatusCode -ne 200) { throw 'Consulta Proton falhou; release automático cancelado.' }
-          $match = [regex]::Match($response.Content, '(?m)^version:\s*(\d+\.\d+\.\d+)\s*$')
+          $url = 'https://api.github.com/repos/ProtonVPN/win-app/releases/latest'
+          $response = Invoke-RestMethod -Uri $url -TimeoutSec 30
+          $match = [regex]::Match($response.tag_name, '^v?(\d+\.\d+\.\d+)$')
           if (-not $match.Success) { throw 'A Proton retornou uma versão inválida; release automático cancelado.' }
           $latest = $match.Groups[1].Value
           if ($latest -notmatch '^\d+\.\d+\.\d+$') { throw 'Formato de versão Proton inválido.' }
-          $known = (Get-Content 'ThirdParty/proton-confgen/PROTON_CLIENT_VERSION' -Raw).Trim()
+          $known = (Get-Content 'PROTON_CLIENT_VERSION' -Raw).Trim()
           if ($known -notmatch '^\d+\.\d+\.\d+$') { throw 'O arquivo de versão conhecida está inválido.' }
           $latestSemVer = [version]$latest
           $knownSemVer = [version]$known
           if ($latestSemVer -lt $knownSemVer) { throw "A versão upstream ($latest) é anterior à registrada ($known); revisão necessária." }
           if ($latest -eq $known) {
             'changed=false' >> $env:GITHUB_OUTPUT
-            Write-Host "Helper já está na versão Proton $known."
+            Write-Host "A integração Proton do GVPN já está na versão $known."
             exit 0
           }
           [xml]$project = Get-Content 'GVPN.csproj'
@@ -68,7 +67,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: main
-      - name: Atualizar marcador e versão do GVPN
+      - name: Atualizar integração C# e versão do GVPN
         id: prepare
         shell: pwsh
         env:
@@ -82,21 +81,21 @@ jobs:
           [xml]$project = Get-Content 'GVPN.csproj'
           $project.Project.PropertyGroup.Version = $env:GVPN_VERSION
           $project.Save((Resolve-Path 'GVPN.csproj'))
-          Set-Content -Path 'ThirdParty/proton-confgen/PROTON_CLIENT_VERSION' -Value $env:PROTON_VERSION -NoNewline
-          $apiPath = 'ThirdParty/proton-confgen/internal/constants/api.go'
+          Set-Content -Path 'PROTON_CLIENT_VERSION' -Value $env:PROTON_VERSION -NoNewline
+          $apiPath = 'Services/ProtonDirectApi.cs'
           $apiSource = Get-Content $apiPath -Raw
-          $appValue = 'AppVersion = "linux-vpn@' + $env:PROTON_VERSION + '"'
-          $userAgentValue = 'UserAgent  = "ProtonVPN/' + $env:PROTON_VERSION + ' (Linux; Ubuntu)"'
-          $apiSource = [regex]::Replace($apiSource, 'AppVersion\s*=\s*"linux-vpn@\d+\.\d+\.\d+"', $appValue)
-          $apiSource = [regex]::Replace($apiSource, 'UserAgent\s*=\s*"ProtonVPN/\d+\.\d+\.\d+ \(Linux; Ubuntu\)"', $userAgentValue)
-          if ($apiSource -notmatch [regex]::Escape("linux-vpn@$env:PROTON_VERSION") -or $apiSource -notmatch [regex]::Escape("ProtonVPN/$env:PROTON_VERSION (Linux; Ubuntu)")) {
-            throw 'Não foi possível atualizar os valores de fallback do helper.'
+          $appValue = '$1"windows-vpn@' + $env:PROTON_VERSION + '+X64";'
+          $userAgentValue = '$1"ProtonVPN/' + $env:PROTON_VERSION + ' (Microsoft Windows NT 10.0; X64)";'
+          $apiSource = [regex]::Replace($apiSource, '(?m)^([ \t]*private const string AppVersion[ \t]*=[ \t]*)"windows-vpn@\d+\.\d+\.\d+\+X64";', $appValue)
+          $apiSource = [regex]::Replace($apiSource, '(?m)^([ \t]*private const string UserAgent[ \t]*=[ \t]*)"ProtonVPN/\d+\.\d+\.\d+ \(Microsoft Windows NT 10\.0; X64\)";', $userAgentValue)
+          if ($apiSource -notmatch [regex]::Escape("windows-vpn@$env:PROTON_VERSION+X64") -or $apiSource -notmatch [regex]::Escape("ProtonVPN/$env:PROTON_VERSION (Microsoft Windows NT 10.0; X64)")) {
+            throw 'Não foi possível atualizar a versão Proton usada pelo cliente C#.'
           }
           Set-Content -Path $apiPath -Value $apiSource -NoNewline
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add GVPN.csproj ThirdParty/proton-confgen/PROTON_CLIENT_VERSION ThirdParty/proton-confgen/internal/constants/api.go
-          git commit -m "chore: update Proton helper to $env:PROTON_VERSION"
+          git add GVPN.csproj PROTON_CLIENT_VERSION Services/ProtonDirectApi.cs
+          git commit -m "chore: update Proton API version to $env:PROTON_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar o commit automático.' }
           git push origin HEAD:main
           if ($LASTEXITCODE -ne 0) { throw 'Não foi possível atualizar a branch principal.' }
@@ -112,4 +111,3 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.ref }}
       tag_name: ${{ needs.prepare.outputs.tag }}
-      proton_version: ${{ needs.detect.outputs.proton_version }}
