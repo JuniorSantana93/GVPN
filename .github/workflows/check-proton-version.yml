@@ -92,9 +92,16 @@ jobs:
             throw 'Não foi possível atualizar a versão Proton usada pelo cliente C#.'
           }
           Set-Content -Path $apiPath -Value $apiSource -NoNewline
+          $changelogPath = 'CHANGELOG.md'
+          $changelog = Get-Content $changelogPath -Raw
+          $header = '# Histórico de versões'
+          if (-not $changelog.StartsWith($header)) { throw 'CHANGELOG.md não contém o cabeçalho esperado.' }
+          $entry = "## $($env:GVPN_VERSION)`r`n`r`n- Atualiza a integração Proton para a versão $($env:PROTON_VERSION).`r`n- Incrementa o GVPN para a versão $($env:GVPN_VERSION) para acompanhar a atualização do cliente Proton.`r`n`r`n"
+          $changelog = $header + "`r`n`r`n" + $entry + $changelog.Substring($header.Length).TrimStart("`r", "`n")
+          Set-Content -Path $changelogPath -Value $changelog -NoNewline
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add GVPN.csproj PROTON_CLIENT_VERSION Services/ProtonDirectApi.cs
+          git add GVPN.csproj PROTON_CLIENT_VERSION Services/ProtonDirectApi.cs CHANGELOG.md
           git commit -m "chore: update Proton API version to $env:PROTON_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar o commit automático.' }
           git push origin HEAD:main

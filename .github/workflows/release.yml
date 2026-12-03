@@ -86,11 +86,25 @@ jobs:
         if: steps.release_meta.outputs.release == 'true'
         shell: pwsh
         run: dotnet publish .\GVPN.csproj -c Release -r win-x64 --self-contained true -o .\release\app
+      - name: Preparar notas da versão
+        if: steps.release_meta.outputs.release == 'true'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release_meta.outputs.tag_name }}
+        run: |
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          $changelog = Get-Content 'CHANGELOG.md' -Raw
+          $pattern = '(?ms)^##\s+' + [regex]::Escape($version) + '(?:\s+—[^\r\n]*)?\r?\n(.*?)(?=^##\s+|\z)'
+          $match = [regex]::Match($changelog, $pattern)
+          if (-not $match.Success -or [string]::IsNullOrWhiteSpace($match.Groups[1].Value)) {
+            throw "CHANGELOG.md não contém notas para a versão $version; release cancelada."
+          }
+          Set-Content -LiteralPath 'release-notes.md' -Value $match.Groups[1].Value.Trim() -Encoding utf8
       - name: Criar release e anexar executável
         if: steps.release_meta.outputs.release == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
-          generate_release_notes: true
+          body_path: release-notes.md
           files: |
             release/app/GVPN.exe

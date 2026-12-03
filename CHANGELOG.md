@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 1.1.8 — 30 de novembro de 2026
+
+- Atualiza o cliente Proton usado pelo helper `proton-confgen` para a versão 4.20.0, incluindo os identificadores de versão e o User-Agent enviados às APIs.
+- Atualiza a versão do GVPN de 1.1.7 para 1.1.8.
+- Esta versão ainda distribuía o helper Go; a migração para C# e a remoção do helper vieram na versão 1.1.9.
+- [Ver diferenças desde a versão 1.1.7](https://github.com/JuniorSantana93/GVPN/compare/v1.1.7...v1.1.8).
+
 ## 1.1.9 — 3 de dezembro de 2026
 
 - Integração Proton em C#: autenticação, sessão, consulta de servidores e geração de perfis sem o helper Go `proton-confgen.exe`.

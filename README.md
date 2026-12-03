@@ -14,7 +14,7 @@ Cliente de VPN para Windows com interface WebView2 e integração com uma conta 
 - Perfil WebView2 armazenado em `%LOCALAPPDATA%\GVPN\WebView2`.
 - Verificação de novas versões pelo GitHub ao iniciar, com consulta manual em Configurações.
 
-Veja as novidades da versão 1.1.9 em [CHANGELOG.md](CHANGELOG.md).
+As novidades e correções de cada versão são publicadas nas [Releases do GitHub](../../releases) e reunidas no [CHANGELOG.md](CHANGELOG.md).
 
 ## Requisitos
 
@@ -33,9 +33,9 @@ Na primeira conexão sem WireSock, o GVPN pergunta se pode instalar `NTKERNEL.Wi
 
 Baixe `GVPN.exe` na página [Releases](../../releases/latest). O app é distribuído como um único executável. Os dados da sessão e do aplicativo ficam em `%LOCALAPPDATA%\GVPN`.
 
-## Código-fonte da versão 1.1.9
+## Código-fonte
 
-Baixe o pacote completo do código-fonte: [GVPN-1.1.9-SourceCode.zip](https://github.com/JuniorSantana93/GVPN/raw/refs/heads/main/releases/GVPN-1.1.9-SourceCode.zip). O código também está disponível diretamente nos arquivos deste repositório.
+O código atual está disponível diretamente nos arquivos deste repositório. Para baixar o pacote da versão 1.1.9, use [GVPN-1.1.9-SourceCode.zip](https://github.com/JuniorSantana93/GVPN/raw/refs/heads/main/releases/GVPN-1.1.9-SourceCode.zip).
 
 ## Compilar
 
@@ -49,9 +49,9 @@ O resultado `publish/GVPN.exe` contém a interface e as dependências .NET. O Ru
 
 ## Publicar uma versão
 
-Ao atualizar a versão em `GVPN.csproj` e enviar o commit para `main`, o workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) cria a tag e a release automaticamente. Também aceita tags enviadas manualmente. Antes de publicar, verifica se a versão Proton registrada em `PROTON_CLIENT_VERSION` corresponde às versões declaradas na integração C# e à release oficial upstream.
+Ao atualizar a versão em `GVPN.csproj` e enviar o commit para `main`, o workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) cria a tag e a release automaticamente. Também aceita tags enviadas manualmente. Antes de publicar, verifica se a versão Proton registrada em `PROTON_CLIENT_VERSION` corresponde às versões declaradas na integração C# e à release oficial upstream. Cada versão precisa ter uma seção própria no `CHANGELOG.md`; o workflow usa essa seção como descrição da release e não publica uma versão sem notas.
 
-O workflow [`.github/workflows/check-proton-version.yml`](.github/workflows/check-proton-version.yml) consulta diariamente a versão oficial. Quando detectar uma versão nova, atualiza os identificadores de versão enviados pela integração C#, incrementa o patch do GVPN, publica o executável e cria uma release automaticamente. Se a fonte estiver indisponível ou retornar dados inválidos, não altera o projeto nem publica uma versão.
+O workflow [`.github/workflows/check-proton-version.yml`](.github/workflows/check-proton-version.yml) consulta diariamente a versão oficial. Quando detectar uma versão nova, atualiza os identificadores de versão enviados pela integração C#, incrementa o patch do GVPN, registra as novidades no `CHANGELOG.md`, publica o executável e cria uma release com essas notas. Se a fonte estiver indisponível ou retornar dados inválidos, não altera o projeto nem publica uma versão.
 
 ## Aviso de segurança e privacidade
 
