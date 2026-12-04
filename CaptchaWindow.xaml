@@ -1,0 +1,116 @@
+<Window x:Class="GVPN.CaptchaWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Verificação de segurança"
+        Width="436" Height="634"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Background="#16141C"
+        FontFamily="Segoe UI"
+        Foreground="#FFFFFFFF"
+        KeyDown="Window_KeyDown">
+    <!-- Mesmo layout do CaptchaContentDialogStyle do cliente oficial:
+         fundo #16141C, borda #15FFFFFF, raio 8, padding 24 e WebView2 370x536. -->
+    <Border x:Name="RootBorder"
+            Background="#16141C"
+            BorderBrush="#15FFFFFF"
+            BorderThickness="1"
+            CornerRadius="8">
+        <Grid Margin="24">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="32" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Botão de fechar: GhostButton com o ícone CrossCircleFilled da Proton. -->
+            <Button x:Name="CloseButton"
+                    Grid.Row="0"
+                    Width="32"
+                    Height="32"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Cursor="Hand"
+                    ToolTip="Fechar"
+                    AutomationProperties.Name="Fechar"
+                    Click="Close_Click">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="HoverBackground"
+                                Background="Transparent"
+                                CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="HoverBackground" Property="Background" Value="#1FFFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="HoverBackground" Property="Background" Value="#33FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+                <Path Width="20"
+                      Height="20"
+                      Stretch="Uniform"
+                      Fill="#B3FFFFFF"
+                      Data="M8 15A7 7 0 1 0 8 1a7 7 0 0 0 0 14Zm2.854-4.146a.5.5 0 0 1-.708 0L8 8.707l-2.146 2.147a.5.5 0 0 1-.708-.708L7.293 8 5.146 5.854a.5.5 0 1 1 .708-.708L8 7.293l2.146-2.147a.5.5 0 0 1 .708.708L8.707 8l2.147 2.146a.5.5 0 0 1 0 .708Z" />
+            </Button>
+
+            <Border Grid.Row="1" Padding="8">
+                <Grid>
+                    <wv2:WebView2 x:Name="CaptchaWebView"
+                                  Width="370"
+                                  Height="536"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Top" />
+
+                    <!-- Só aparece se o WebView2 não conseguir abrir o desafio. -->
+                    <Border x:Name="ErrorPanel"
+                            Background="#16141C"
+                            Visibility="Collapsed">
+                        <StackPanel HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Margin="12">
+                            <TextBlock x:Name="ErrorText"
+                                       FontSize="14"
+                                       Foreground="#B3FFFFFF"
+                                       TextAlignment="Center"
+                                       TextWrapping="Wrap" />
+                            <Button Content="Tentar novamente"
+                                    Height="36"
+                                    MinWidth="160"
+                                    Margin="0,18,0,0"
+                                    Background="#292733"
+                                    Foreground="#FFFFFFFF"
+                                    BorderBrush="#1AFFFFFF"
+                                    BorderThickness="1"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Cursor="Hand"
+                                    Click="Retry_Click">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                CornerRadius="4">
+                                            <ContentPresenter HorizontalAlignment="Center"
+                                                              VerticalAlignment="Center" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

@@ -7,11 +7,12 @@ Cliente de VPN para Windows com interface WebView2 e integração com uma conta 
 ## Recursos
 
 - Login Proton e lista de servidores conforme o plano confirmado pela conta.
+- Verificação de segurança (captcha) da Proton exibida dentro do GVPN em uma janela WebView2 própria, quando solicitada durante o login.
 - Conexão WireGuard via WireSock, com validação de conectividade do túnel e monitoramento de falhas.
 - Split tunneling por aplicativo.
 - IPv6 mantido ativo no Windows.
 - Interface responsiva em português, construída em HTML e WebView2.
-- Perfil WebView2 armazenado em `%LOCALAPPDATA%\GVPN\WebView2`.
+- Perfil WebView2 armazenado em `%LOCALAPPDATA%\GVPN\WebView2`; a janela de verificação de segurança usa um perfil separado em `%LOCALAPPDATA%\GVPN\WebView2-Captcha`.
 - Verificação de novas versões pelo GitHub ao iniciar, com consulta manual em Configurações.
 
 As novidades e correções de cada versão são publicadas nas [Releases do GitHub](../../releases) e reunidas no [CHANGELOG.md](CHANGELOG.md).

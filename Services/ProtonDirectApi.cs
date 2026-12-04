@@ -33,17 +33,23 @@ internal sealed class ProtonDirectApi : IDisposable
     public ProtonDirectApi(string sessionPath) => _sessionPath = sessionPath;
 
     public async Task<ProtonResult> LoginAsync(string username, string password,
-        string? twoFactorCode = null, string? humanVerificationToken = null)
+        string? twoFactorCode = null, Func<string, string?>? solveHumanVerification = null)
     {
         username = username.Trim();
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
             return new(false, "INVALID_INPUT", "Informe usuário e senha da conta Proton.");
 
         DeleteSession();
-        AuthInfo? info = await SendAsync<AuthInfo>(HttpMethod.Post, "/auth/info",
-            new { Username = username }, null, humanVerificationToken);
-        if (info is null || !IsSuccess(info.Code))
-            return ApiFailure(info?.Code ?? 0, info?.Error);
+        AuthInfo? info = await SendWithCaptchaAsync<AuthInfo>(HttpMethod.Post, "/auth/info",
+            new { Username = username }, null, solveHumanVerification);
+        if (info is null)
+            return new(false, "API_ERROR", "A Proton não retornou uma resposta válida.");
+        if (!IsSuccess(info.Code))
+        {
+            if (info.Code == 9001)
+                return HumanVerificationFailure(info.Details, info.Error);
+            return ApiFailure(info.Code, info.Error);
+        }
 
         ProtonSrpProof proof;
         try
@@ -56,20 +62,22 @@ internal sealed class ProtonDirectApi : IDisposable
             return new(false, "SRP_ERROR", $"Não foi possível preparar a autenticação Proton: {ex.Message}");
         }
 
-        ProtonSession? session = await SendAsync<ProtonSession>(HttpMethod.Post, "/auth",
+        ProtonSession? session = await SendWithCaptchaAsync<ProtonSession>(HttpMethod.Post, "/auth",
             new
             {
                 Username = username,
                 ClientProof = Convert.ToBase64String(proof.ClientProof),
                 ClientEphemeral = Convert.ToBase64String(proof.ClientEphemeral),
                 SRPSession = info.SRPSession
-            }, null, humanVerificationToken);
+            }, null, solveHumanVerification);
 
-        if (session is null || !IsSuccess(session.Code))
+        if (session is null)
+            return new(false, "API_ERROR", "A Proton não retornou uma resposta válida.");
+        if (!IsSuccess(session.Code))
         {
-            if (session?.Code == 9001)
-                return new(false, "CAPTCHA_REQUIRED", "A Proton solicitou uma verificação de segurança.", CaptchaUrl(session.Details?.HumanVerificationToken));
-            return ApiFailure(session?.Code ?? 0, session?.Error);
+            if (session.Code == 9001)
+                return HumanVerificationFailure(session.Details, session.Error);
+            return ApiFailure(session.Code, session.Error);
         }
 
         if (string.IsNullOrWhiteSpace(session.ServerProof))
@@ -87,10 +95,16 @@ internal sealed class ProtonDirectApi : IDisposable
         {
             if (string.IsNullOrWhiteSpace(twoFactorCode))
                 return new(false, "TWO_FACTOR_REQUIRED", "Digite o código de autenticação em duas etapas.");
-            var upgraded = await SendAsync<TwoFactorResponse>(HttpMethod.Post, "/auth/2fa",
-                new { TwoFactorCode = twoFactorCode.Trim() }, session);
-            if (upgraded is null || !IsSuccess(upgraded.Code))
-                return ApiFailure(upgraded?.Code ?? 0, upgraded?.Error);
+            var upgraded = await SendWithCaptchaAsync<TwoFactorResponse>(HttpMethod.Post, "/auth/2fa",
+                new { TwoFactorCode = twoFactorCode.Trim() }, session, solveHumanVerification);
+            if (upgraded is null)
+                return new(false, "API_ERROR", "A Proton não retornou uma resposta válida.");
+            if (!IsSuccess(upgraded.Code))
+            {
+                if (upgraded.Code == 9001)
+                    return HumanVerificationFailure(upgraded.Details, upgraded.Error);
+                return ApiFailure(upgraded.Code, upgraded.Error);
+            }
             session.Scopes = upgraded.Scopes;
             hasVpnScope = session.Scopes?.Contains("vpn", StringComparer.Ordinal) == true;
         }
@@ -312,6 +326,27 @@ internal sealed class ProtonDirectApi : IDisposable
         if (File.Exists(_sessionPath)) File.Delete(_sessionPath);
     }
 
+    private async Task<T?> SendWithCaptchaAsync<T>(HttpMethod method, string path, object? body,
+        ProtonSession? session, Func<string, string?>? solveHumanVerification) where T : class
+    {
+        T? result = await SendAsync<T>(method, path, body, session);
+        if (result is not IHumanVerifiableResponse response || response.Code != 9001 ||
+            solveHumanVerification is null)
+            return result;
+
+        ProtonResult verification = HumanVerificationFailure(response.Details, response.Error);
+        if (!verification.CaptchaRequired || string.IsNullOrWhiteSpace(verification.CaptchaUrl))
+            return result;
+
+        string? token = solveHumanVerification(verification.CaptchaUrl);
+        if (string.IsNullOrWhiteSpace(token))
+            throw new HumanVerificationCancelledException();
+
+        // Mirror Proton's own client: retry only the request that was challenged,
+        // attaching the resolved token to that request.
+        return await SendAsync<T>(method, path, body, session, token);
+    }
+
     private async Task<T?> SendAsync<T>(HttpMethod method, string path, object? body, ProtonSession? session = null,
         string? humanVerificationToken = null) where T : class
     {
@@ -387,6 +422,24 @@ internal sealed class ProtonDirectApi : IDisposable
         catch (FormatException) { return false; }
     }
 
+    private static ProtonResult HumanVerificationFailure(ErrorDetails? details, string? message)
+    {
+        string? challengeToken = details?.HumanVerificationToken;
+        if (string.IsNullOrWhiteSpace(challengeToken))
+            return new(false, "CAPTCHA_REQUIRED",
+                message ?? "A Proton solicitou uma verificação de segurança.");
+
+        bool captchaSupported = details?.HumanVerificationMethods is not { Count: > 0 } methods ||
+            methods.Any(method => string.Equals(method, "captcha", StringComparison.OrdinalIgnoreCase));
+        if (!captchaSupported)
+            return new(false, "HUMAN_VERIFICATION_UNSUPPORTED",
+                "A Proton solicitou um método de verificação de segurança que o GVPN ainda não oferece.");
+
+        return new(false, "CAPTCHA_REQUIRED",
+            message ?? "A Proton solicitou uma verificação de segurança.",
+            CaptchaUrl(challengeToken));
+    }
+
     private static ProtonResult ApiFailure(int code, string? message) => code switch
     {
         8002 => new(false, "INVALID_CREDENTIALS", "Usuário ou senha Proton incorretos."),
@@ -397,7 +450,7 @@ internal sealed class ProtonDirectApi : IDisposable
     };
 
     private static string? CaptchaUrl(string? token) => string.IsNullOrWhiteSpace(token)
-        ? null : ApiRoot + "/core/v4/captcha?Token=" + Uri.EscapeDataString(token);
+        ? null : ApiRoot + "/core/v4/captcha?Token=" + Uri.EscapeDataString(token) + "&Dark=1";
 
     private static string ToPem(string label, byte[] data)
     {
@@ -411,7 +464,14 @@ internal sealed class ProtonDirectApi : IDisposable
 
     public void Dispose() => _http.Dispose();
 
-    private sealed class AuthInfo
+    private interface IHumanVerifiableResponse
+    {
+        int Code { get; }
+        string? Error { get; }
+        ErrorDetails? Details { get; }
+    }
+
+    private sealed class AuthInfo : IHumanVerifiableResponse
     {
         public int Code { get; set; }
         public string? Error { get; set; }
@@ -420,9 +480,10 @@ internal sealed class ProtonDirectApi : IDisposable
         public string Modulus { get; set; } = "";
         public string ServerEphemeral { get; set; } = "";
         public string SRPSession { get; set; } = "";
+        public ErrorDetails? Details { get; set; }
     }
 
-    private sealed class ProtonSession
+    private sealed class ProtonSession : IHumanVerifiableResponse
     {
         public int Code { get; set; }
         public string? Error { get; set; }
@@ -435,8 +496,19 @@ internal sealed class ProtonDirectApi : IDisposable
         public ErrorDetails? Details { get; set; }
     }
 
-    private sealed class ErrorDetails { public string? HumanVerificationToken { get; set; } }
-    private sealed class TwoFactorResponse { public int Code { get; set; } public string? Error { get; set; } public List<string>? Scopes { get; set; } }
+    private sealed class ErrorDetails
+    {
+        public string? HumanVerificationToken { get; set; }
+        public List<string>? HumanVerificationMethods { get; set; }
+    }
+
+    private sealed class TwoFactorResponse : IHumanVerifiableResponse
+    {
+        public int Code { get; set; }
+        public string? Error { get; set; }
+        public List<string>? Scopes { get; set; }
+        public ErrorDetails? Details { get; set; }
+    }
     private sealed class SavedSession
     {
         [JsonPropertyName("session")] public ProtonSession? Session { get; set; }

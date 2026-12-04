@@ -21,7 +21,24 @@ namespace GVPN.Services
         }
     }
 
-    public sealed record ProtonResult(bool Success, string? Code = null, string? Error = null, string? CaptchaUrl = null);
+    public sealed record ProtonResult(bool Success, string? Code = null, string? Error = null, string? CaptchaUrl = null)
+    {
+        public bool CaptchaRequired => string.Equals(Code, "CAPTCHA_REQUIRED", StringComparison.Ordinal);
+    }
+
+    /// <summary>Raised when the user closes the human-verification dialog without solving it.</summary>
+    public sealed class HumanVerificationCancelledException : Exception
+    {
+        public HumanVerificationCancelledException()
+            : base("A verificação de segurança não foi concluída.") { }
+    }
+
+    /// <summary>Raised when the human-verification dialog itself cannot be opened.</summary>
+    public sealed class HumanVerificationUnavailableException : Exception
+    {
+        public HumanVerificationUnavailableException(string message, Exception? inner = null)
+            : base(message, inner) { }
+    }
 
     public sealed class ProtonVpnService
     {
@@ -48,9 +65,10 @@ namespace GVPN.Services
             return _direct.GetStoredUsername();
         }
 
-        public async Task<ProtonResult> LoginAsync(string username, string password, string? twoFactorCode = null, string? humanVerificationToken = null)
+        public async Task<ProtonResult> LoginAsync(string username, string password, string? twoFactorCode = null,
+            Func<string, string?>? solveHumanVerification = null)
         {
-            return await _direct.LoginAsync(username, password, twoFactorCode, humanVerificationToken);
+            return await _direct.LoginAsync(username, password, twoFactorCode, solveHumanVerification);
         }
 
         public async Task<(bool Success, string Message, bool IsFree, List<ProtonServer> Servers)> LoadServersAsync(

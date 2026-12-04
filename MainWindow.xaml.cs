@@ -71,7 +71,6 @@ public partial class MainWindow : Window
     private string _connectionStatus = "VPN DESCONECTADA";
     private bool _busy;
     private bool _waitingForTwoFactor;
-    private bool _waitingForCaptcha;
     private bool _saveLogin;
     private bool _isFree = true;
     private bool _updateAvailable;
@@ -218,11 +217,10 @@ public partial class MainWindow : Window
                         {
                             await PushWebStateAsync();
                             RevealStartupWindow();
-                            var login = await _proton.LoginAsync(credentials.Username, credentials.Password);
+                            var login = await LoginWithHumanVerificationAsync(credentials.Username, credentials.Password);
                             if (login.Success)
                             {
                                 _waitingForTwoFactor = false;
-                                _waitingForCaptcha = false;
                                 _loginHint = "";
                                 await LoadAccountAndServersAsync(credentials.Username);
                             }
@@ -232,11 +230,9 @@ public partial class MainWindow : Window
                                 _loginHint = credentials.Username;
                                 _saveLogin = true;
                                 _waitingForTwoFactor = login.Code == "TWO_FACTOR_REQUIRED";
-                                _waitingForCaptcha = login.CaptchaUrl is not null || login.Code?.Contains("CAPTCHA", StringComparison.OrdinalIgnoreCase) == true;
                                 _loginError = await FriendlyLoginErrorAsync($"{login.Code} {login.Error ?? "Não foi possível restaurar a sessão Proton."}");
                                 _busy = false;
                                 await PushWebStateAsync();
-                                if (_waitingForCaptcha) OpenProtonCaptcha(login.CaptchaUrl);
                             }
                         }
                         else
@@ -455,24 +451,18 @@ public partial class MainWindow : Window
         await PushWebStateAsync();
         try
         {
-            var result = await _proton.LoginAsync(username, password,
-                _waitingForTwoFactor ? ReadString(root, "twoFactor").Trim() : null,
-                _waitingForCaptcha ? ReadString(root, "captchaToken").Trim() : null);
+            var result = await LoginWithHumanVerificationAsync(username, password,
+                _waitingForTwoFactor ? ReadString(root, "twoFactor").Trim() : null);
             if (!result.Success)
             {
                 if (result.Code == "TWO_FACTOR_REQUIRED") _waitingForTwoFactor = true;
-                if (result.CaptchaUrl != null || result.Code?.Contains("CAPTCHA", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    _waitingForCaptcha = true;
-                    OpenProtonCaptcha(result.CaptchaUrl);
-                }
                 _loginError = await FriendlyLoginErrorAsync($"{result.Code} {result.Error ?? "Não foi possível autenticar a conta Proton."}");
                 return;
             }
 
             if (_saveLogin) _savedCredentials.Save(username, password);
             else _savedCredentials.Delete();
-            _waitingForTwoFactor = false; _waitingForCaptcha = false;
+            _waitingForTwoFactor = false;
             _username = username;
             _loginHint = "";
             await LoadAccountAndServersAsync(username);
@@ -497,11 +487,10 @@ public partial class MainWindow : Window
                 {
                     _serverSummary = "A sessão Proton expirou. Tentando entrar novamente…";
                     await PushWebStateAsync();
-                    var login = await _proton.LoginAsync(credentials.Username, credentials.Password);
+                    var login = await LoginWithHumanVerificationAsync(credentials.Username, credentials.Password);
                     if (login.Success)
                     {
                         _waitingForTwoFactor = false;
-                        _waitingForCaptcha = false;
                         _loginHint = "";
                         result = await _proton.LoadServersAsync(username, PublishServerProgressAsync);
                     }
@@ -511,11 +500,9 @@ public partial class MainWindow : Window
                         _loginHint = username;
                         _saveLogin = true;
                         _waitingForTwoFactor = login.Code == "TWO_FACTOR_REQUIRED";
-                        _waitingForCaptcha = login.CaptchaUrl is not null || login.Code?.Contains("CAPTCHA", StringComparison.OrdinalIgnoreCase) == true;
                         _loginError = await FriendlyLoginErrorAsync($"{login.Code} {login.Error ?? "Não foi possível renovar a sessão Proton. Entre novamente."}");
                         _serverSummary = _loginError;
                         _servers.Clear();
-                        if (_waitingForCaptcha) OpenProtonCaptcha(login.CaptchaUrl);
                         return;
                     }
                 }
@@ -839,7 +826,7 @@ public partial class MainWindow : Window
             _proton.ClearSession();
             _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
             _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
-            _waitingForTwoFactor = false; _waitingForCaptcha = false; _loginError = ""; _serverSummary = "";
+            _waitingForTwoFactor = false; _loginError = ""; _serverSummary = "";
         }
         catch (Exception ex) { _loginError = $"Não foi possível encerrar a sessão com segurança: {ex.Message}"; }
         finally { _busy = false; await PushWebStateAsync(); }
@@ -1333,17 +1320,50 @@ public partial class MainWindow : Window
         try { Process.Start(new ProcessStartInfo("https://account.protonvpn.com/signup?ref=windows") { UseShellExecute = true }); }
         catch (Exception ex) { MessageBox.Show($"Não foi possível abrir a página de criação da conta Proton: {ex.Message}", "GVPN", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
-    private static void OpenProtonCaptcha(string? url)
+    private async Task<ProtonResult> LoginWithHumanVerificationAsync(string username, string password, string? twoFactorCode = null)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
-            !(uri.Host.Equals("proton.me", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".proton.me", StringComparison.OrdinalIgnoreCase) || uri.Host.Equals("protonvpn.ch", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".protonvpn.ch", StringComparison.OrdinalIgnoreCase))) return;
-        try { Process.Start(new ProcessStartInfo(uri.ToString()) { UseShellExecute = true }); } catch { }
+        try
+        {
+            return await _proton.LoginAsync(username, password, twoFactorCode, SolveCaptcha);
+        }
+        catch (HumanVerificationCancelledException)
+        {
+            return new(false, "CAPTCHA_CANCELLED",
+                "A verificação de segurança não foi concluída. Tente entrar novamente.");
+        }
+        catch (HumanVerificationUnavailableException ex)
+        {
+            return new(false, "CAPTCHA_ERROR", ex.Message);
+        }
+    }
+
+    private string? SolveCaptcha(string captchaUrl)
+    {
+        try { return CaptchaWindow.Prompt(this, captchaUrl); }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Falha ao abrir a verificação de segurança da Proton: {ex}");
+            throw new HumanVerificationUnavailableException(
+                $"Não foi possível abrir a verificação de segurança da Proton: {ex.Message}", ex);
+        }
     }
 
     private static string FriendlyLoginError(string value)
     {
         if (value.Contains("temporary Proton session operation failure", StringComparison.OrdinalIgnoreCase))
             return "A Proton não respondeu neste momento. Isso não significa que sua senha esteja errada. Verifique a conexão e tente novamente em instantes.";
+
+        if (value.StartsWith("CAPTCHA_REQUIRED", StringComparison.OrdinalIgnoreCase))
+            return "A Proton solicitou uma verificação de segurança. Tente entrar novamente.";
+
+        if (value.StartsWith("CAPTCHA_CANCELLED", StringComparison.OrdinalIgnoreCase))
+            return "A verificação de segurança da Proton não foi concluída. Tente entrar novamente.";
+
+        if (value.StartsWith("CAPTCHA_ERROR", StringComparison.OrdinalIgnoreCase))
+            return "Não foi possível abrir a verificação de segurança da Proton. Tente novamente.";
+
+        if (value.StartsWith("HUMAN_VERIFICATION_UNSUPPORTED", StringComparison.OrdinalIgnoreCase))
+            return "A Proton solicitou um método de verificação de segurança que o GVPN ainda não oferece.";
 
         return value;
     }
@@ -1395,7 +1415,7 @@ public partial class MainWindow : Window
             authenticated = !string.IsNullOrWhiteSpace(_username), username = _username,
             loginHint = _loginHint, savedUsername = saved?.Username ?? "",
             saveLogin = _saveLogin || saved.HasValue, savedPassword = saved?.Password ?? "",
-            error = _loginError, busy = _busy, twoFactor = _waitingForTwoFactor, captcha = _waitingForCaptcha,
+            error = _loginError, busy = _busy, twoFactor = _waitingForTwoFactor,
             plan = _isFree ? "Plano Free" : "Plano Premium", connected = _tunnel.IsConnected,
             status = _connectionStatus, duration = ConnectionDuration, activeServer = active,
             servers, selected = _selectedServer, sort = _sort, region = _region,
