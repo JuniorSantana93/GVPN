@@ -18,16 +18,16 @@ namespace GVPN;
 /// </summary>
 public partial class CaptchaWindow : Window
 {
-    // Recolors Proton's captcha page with the GVPN palette. The page is
-    // rendered by Proton, so the base background and the primary (purple)
-    // accent are overridden at runtime; secondary controls keep their dark
-    // look, matching the GVPN login screen.
+    // Recolors Proton's captcha page with the GVPN palette. The primary
+    // button may be painted with a purple gradient, so the script also
+    // removes gradients and matches the localized "Próximo" label.
     private const string GvpnThemeScript = """
 (function () {
     var BG = '#101923';
     var GREEN = '#00D395';
     var GREEN_HOVER = '#09F0BD';
     var GREEN_TEXT = '#031B16';
+    var PRIMARY_LABELS = ['próximo', 'proximo', 'next', 'continuar', 'verificar', 'confirmar', 'enviar', 'submit'];
 
     function injectStyle() {
         var id = 'gvpn-captcha-theme';
@@ -62,50 +62,104 @@ public partial class CaptchaWindow : Window
         if (style.textContent !== css) style.textContent = css;
     }
 
-    function isPurple(r, g, b) {
-        // Proton's primary purple is around rgb(109, 74, 255).
+    function parseColor(value) {
+        if (!value) return null;
+        var m = value.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+        if (m) return [+m[1], +m[2], +m[3]];
+        m = value.match(/#([0-9a-f]{6})(?:[0-9a-f]{2})?/i);
+        if (m) return [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
+        m = value.match(/#([0-9a-f]{3})(?:[0-9a-f]{3})?/i);
+        if (m) return [parseInt(m[1][0] + m[1][0], 16), parseInt(m[1][1] + m[1][1], 16), parseInt(m[1][2] + m[1][2], 16)];
+        return null;
+    }
+
+    function isPurple(rgb) {
+        if (!rgb) return false;
+        var r = rgb[0], g = rgb[1], b = rgb[2];
         return b > 110 && b > g + 30 && r > 40 && r < 180 && g < 140;
     }
 
+    function paint(el) {
+        el.style.setProperty('background', GREEN, 'important');
+        el.style.setProperty('background-color', GREEN, 'important');
+        el.style.setProperty('background-image', 'none', 'important');
+        el.style.setProperty('border-color', GREEN, 'important');
+        el.style.setProperty('color', GREEN_TEXT, 'important');
+    }
+
+    function labelOf(el) {
+        var text = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!text && el.value) text = String(el.value).replace(/\s+/g, ' ').trim().toLowerCase();
+        return text;
+    }
+
+    function isPrimaryLabel(el) {
+        var text = labelOf(el);
+        if (!text || text.length > 40) return false;
+        for (var i = 0; i < PRIMARY_LABELS.length; i++) {
+            if (text === PRIMARY_LABELS[i] || text.indexOf(PRIMARY_LABELS[i]) === 0) return true;
+        }
+        return false;
+    }
+
+    function isButtonLike(el) {
+        var tag = (el.tagName || '').toLowerCase();
+        var role = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
+        if (tag === 'button' || tag === 'a' || role === 'button') return true;
+        if (tag === 'input' && /submit|button/i.test(el.type || '')) return true;
+        return false;
+    }
+
     function recolor(el) {
-        var cs = getComputedStyle(el);
-        var bg = cs.backgroundColor || '';
-        var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-        if (m && isPurple(+m[1], +m[2], +m[3])) {
-            el.style.setProperty('background-color', GREEN, 'important');
-            el.style.setProperty('border-color', GREEN, 'important');
-            el.style.setProperty('color', GREEN_TEXT, 'important');
+        if (!el || el.nodeType !== 1) return;
+        if (isButtonLike(el) && isPrimaryLabel(el)) {
+            paint(el);
             return;
         }
-
+        var cs;
+        try { cs = getComputedStyle(el); } catch (e) { return; }
+        if (!cs) return;
+        if (isPurple(parseColor(cs.backgroundColor))) {
+            paint(el);
+            return;
+        }
         var image = cs.backgroundImage || '';
-        if (image && image !== 'none' && /gradient/i.test(image)) {
-            var colors = image.match(/rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+/gi) || [];
+        if (image && image !== 'none') {
+            var colors = image.match(/(?:rgba?\([^)]*\)|#[0-9a-f]{3,8})/gi) || [];
             for (var i = 0; i < colors.length; i++) {
-                var gm = colors[i].match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
-                if (gm && isPurple(+gm[1], +gm[2], +gm[3])) {
-                    el.style.setProperty('background-image', 'none', 'important');
-                    el.style.setProperty('background-color', GREEN, 'important');
-                    el.style.setProperty('border-color', GREEN, 'important');
-                    el.style.setProperty('color', GREEN_TEXT, 'important');
+                if (isPurple(parseColor(colors[i]))) {
+                    paint(el);
                     return;
                 }
             }
         }
     }
 
+    function walk(root) {
+        if (!root || !root.querySelectorAll) return;
+        var selector = 'button, [role="button"], input, a, [class*="button"], [class*="primary"], [class*="submit"]';
+        var nodes = root.querySelectorAll(selector);
+        for (var i = 0; i < nodes.length; i++) recolor(nodes[i]);
+        var all = root.querySelectorAll('*');
+        for (var j = 0; j < all.length; j++) {
+            if (all[j].shadowRoot) walk(all[j].shadowRoot);
+        }
+    }
+
     function recolorAll() {
         injectStyle();
-        var selector = 'button, [role="button"], input[type="submit"], input[type="button"], a, [class*="button"], [class*="primary"]';
-        var nodes = document.querySelectorAll(selector);
-        for (var i = 0; i < nodes.length; i++) recolor(nodes[i]);
+        walk(document);
 
-        // The puzzle widget may render inside an open shadow root.
+        // Safety net: find the "Próximo" text and paint the button that owns it.
         var all = document.querySelectorAll('*');
-        for (var j = 0; j < all.length; j++) {
-            if (!all[j].shadowRoot) continue;
-            var inner = all[j].shadowRoot.querySelectorAll(selector);
-            for (var k = 0; k < inner.length; k++) recolor(inner[k]);
+        for (var i = 0; i < all.length; i++) {
+            var el = all[i];
+            if (el.children.length !== 0 || !isPrimaryLabel(el)) continue;
+            var target = el;
+            for (var depth = 0; depth < 5 && target; depth++) {
+                if (isButtonLike(target)) { paint(target); break; }
+                target = target.parentElement;
+            }
         }
     }
 
@@ -113,18 +167,20 @@ public partial class CaptchaWindow : Window
     function schedule() {
         if (scheduled) return;
         scheduled = true;
-        setTimeout(function () { scheduled = false; recolorAll(); }, 60);
+        setTimeout(function () { scheduled = false; recolorAll(); }, 80);
     }
 
     function start() {
         recolorAll();
-        if (!window.MutationObserver || !document.body) return;
-        // Only observe structural changes; observing attributes would react to
-        // the inline styles this script applies.
-        new MutationObserver(schedule).observe(document.body, {
-            childList: true,
-            subtree: true
-        });
+        if (window.MutationObserver && document.body) {
+            new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+        }
+        // The widget can render after load; reinforce for a few seconds.
+        var attempts = 0;
+        var timer = setInterval(function () {
+            recolorAll();
+            if (++attempts >= 20) clearInterval(timer);
+        }, 250);
     }
 
     if (document.readyState === 'loading') {

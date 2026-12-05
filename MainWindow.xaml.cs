@@ -824,6 +824,10 @@ public partial class MainWindow : Window
         {
             if (_tunnel.IsConnected) await _tunnel.DisconnectAsync(_proton.ProfileFile);
             _proton.ClearSession();
+            // Sair também precisa esquecer as credenciais salvas; caso contrário
+            // a próxima abertura faria login automático e pediria captcha.
+            _savedCredentials.Delete();
+            _saveLogin = false;
             _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
             _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
             _waitingForTwoFactor = false; _loginError = ""; _serverSummary = "";
