@@ -18,6 +18,123 @@ namespace GVPN;
 /// </summary>
 public partial class CaptchaWindow : Window
 {
+    // Recolors Proton's captcha page with the GVPN palette. The page is
+    // rendered by Proton, so the base background and the primary (purple)
+    // accent are overridden at runtime; secondary controls keep their dark
+    // look, matching the GVPN login screen.
+    private const string GvpnThemeScript = """
+(function () {
+    var BG = '#101923';
+    var GREEN = '#00D395';
+    var GREEN_HOVER = '#09F0BD';
+    var GREEN_TEXT = '#031B16';
+
+    function injectStyle() {
+        var id = 'gvpn-captcha-theme';
+        var style = document.getElementById(id);
+        if (!style) {
+            style = document.createElement('style');
+            style.id = id;
+            (document.head || document.documentElement).appendChild(style);
+        }
+        var css = `
+            html, body { background-color: ${BG} !important; }
+            body { color: #F2F6FB !important; }
+            #html_element { background-color: transparent !important; }
+            a { color: ${GREEN} !important; }
+            :root {
+                --primary: ${GREEN} !important;
+                --primary-hover: ${GREEN_HOVER} !important;
+                --interaction-norm: ${GREEN} !important;
+                --interaction-norm-hover: ${GREEN_HOVER} !important;
+                --interaction-norm-active: #00B37E !important;
+                --color-primary: ${GREEN} !important;
+                --color-primary-hover: ${GREEN_HOVER} !important;
+                --background-norm: ${BG} !important;
+                --background-weak: #111C29 !important;
+                --background-strong: #0B1119 !important;
+                --text-norm: #F2F6FB !important;
+                --text-weak: #9AABC0 !important;
+                --border-norm: #243447 !important;
+                --border-weak: #1D2B3A !important;
+            }
+        `;
+        if (style.textContent !== css) style.textContent = css;
+    }
+
+    function isPurple(r, g, b) {
+        // Proton's primary purple is around rgb(109, 74, 255).
+        return b > 110 && b > g + 30 && r > 40 && r < 180 && g < 140;
+    }
+
+    function recolor(el) {
+        var cs = getComputedStyle(el);
+        var bg = cs.backgroundColor || '';
+        var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+        if (m && isPurple(+m[1], +m[2], +m[3])) {
+            el.style.setProperty('background-color', GREEN, 'important');
+            el.style.setProperty('border-color', GREEN, 'important');
+            el.style.setProperty('color', GREEN_TEXT, 'important');
+            return;
+        }
+
+        var image = cs.backgroundImage || '';
+        if (image && image !== 'none' && /gradient/i.test(image)) {
+            var colors = image.match(/rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+/gi) || [];
+            for (var i = 0; i < colors.length; i++) {
+                var gm = colors[i].match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+                if (gm && isPurple(+gm[1], +gm[2], +gm[3])) {
+                    el.style.setProperty('background-image', 'none', 'important');
+                    el.style.setProperty('background-color', GREEN, 'important');
+                    el.style.setProperty('border-color', GREEN, 'important');
+                    el.style.setProperty('color', GREEN_TEXT, 'important');
+                    return;
+                }
+            }
+        }
+    }
+
+    function recolorAll() {
+        injectStyle();
+        var selector = 'button, [role="button"], input[type="submit"], input[type="button"], a, [class*="button"], [class*="primary"]';
+        var nodes = document.querySelectorAll(selector);
+        for (var i = 0; i < nodes.length; i++) recolor(nodes[i]);
+
+        // The puzzle widget may render inside an open shadow root.
+        var all = document.querySelectorAll('*');
+        for (var j = 0; j < all.length; j++) {
+            if (!all[j].shadowRoot) continue;
+            var inner = all[j].shadowRoot.querySelectorAll(selector);
+            for (var k = 0; k < inner.length; k++) recolor(inner[k]);
+        }
+    }
+
+    var scheduled = false;
+    function schedule() {
+        if (scheduled) return;
+        scheduled = true;
+        setTimeout(function () { scheduled = false; recolorAll(); }, 60);
+    }
+
+    function start() {
+        recolorAll();
+        if (!window.MutationObserver || !document.body) return;
+        // Only observe structural changes; observing attributes would react to
+        // the inline styles this script applies.
+        new MutationObserver(schedule).observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start, { once: true });
+    } else {
+        start();
+    }
+})();
+""";
+
     // Proton's HumanVerificationOverlayView adds this to the page-reported
     // height to obtain the WebView2 height.
     private const int WebViewAddedHeight = 124;
@@ -44,8 +161,9 @@ public partial class CaptchaWindow : Window
         _captchaUrl = uri.AbsoluteUri;
         InitializeComponent();
 
-        // Proton uses TextInvertColor (#1C1B24) as the WebView2 background.
-        CaptchaWebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x1C, 0x1B, 0x24);
+        // Proton uses TextInvertColor (#1C1B24) as the WebView2 background;
+        // use the GVPN panel color so the dialog blends with the app.
+        CaptchaWebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x10, 0x19, 0x23);
         SourceInitialized += (_, _) => ApplyWindowChrome();
         Loaded += OnLoaded;
         Closed += OnClosed;
@@ -83,6 +201,12 @@ public partial class CaptchaWindow : Window
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
+
+            // Recolor Proton's captcha page with the GVPN palette. This only
+            // affects the host page; a cross-origin puzzle iframe keeps its own
+            // styles, but the surrounding dialog matches the rest of the app.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(GvpnThemeScript);
+            if (_closed) return;
 
             core.WebMessageReceived += OnWebMessageReceived;
             core.NavigationCompleted += OnNavigationCompleted;

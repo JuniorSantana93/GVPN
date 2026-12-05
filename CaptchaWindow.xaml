@@ -8,15 +8,16 @@
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
-        Background="#16141C"
+        Background="#101923"
         FontFamily="Segoe UI"
-        Foreground="#FFFFFFFF"
+        Foreground="#F2F6FB"
         KeyDown="Window_KeyDown">
-    <!-- Mesmo layout do CaptchaContentDialogStyle do cliente oficial:
-         fundo #16141C, borda #15FFFFFF, raio 8, padding 24 e WebView2 370x536. -->
+    <!-- Mesmo layout do CaptchaContentDialogStyle do cliente oficial (raio 8,
+         padding 24 e WebView2 370x536), com a paleta do GVPN: fundo #101923,
+         borda #243447 e destaque verde #00D395. -->
     <Border x:Name="RootBorder"
-            Background="#16141C"
-            BorderBrush="#15FFFFFF"
+            Background="#101923"
+            BorderBrush="#243447"
             BorderThickness="1"
             CornerRadius="8">
         <Grid Margin="24">
@@ -34,6 +35,7 @@
                     VerticalAlignment="Top"
                     Background="Transparent"
                     BorderThickness="0"
+                    Foreground="#9AABC0"
                     Cursor="Hand"
                     ToolTip="Fechar"
                     AutomationProperties.Name="Fechar"
@@ -48,10 +50,12 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="HoverBackground" Property="Background" Value="#1FFFFFFF" />
+                                <Setter TargetName="HoverBackground" Property="Background" Value="#1B2A38" />
+                                <Setter Property="Foreground" Value="#F2F6FB" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="HoverBackground" Property="Background" Value="#33FFFFFF" />
+                                <Setter TargetName="HoverBackground" Property="Background" Value="#26384B" />
+                                <Setter Property="Foreground" Value="#F2F6FB" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -59,7 +63,7 @@
                 <Path Width="20"
                       Height="20"
                       Stretch="Uniform"
-                      Fill="#B3FFFFFF"
+                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                       Data="M8 15A7 7 0 1 0 8 1a7 7 0 0 0 0 14Zm2.854-4.146a.5.5 0 0 1-.708 0L8 8.707l-2.146 2.147a.5.5 0 0 1-.708-.708L7.293 8 5.146 5.854a.5.5 0 1 1 .708-.708L8 7.293l2.146-2.147a.5.5 0 0 1 .708.708L8.707 8l2.147 2.146a.5.5 0 0 1 0 .708Z" />
             </Button>
 
@@ -73,23 +77,23 @@
 
                     <!-- Só aparece se o WebView2 não conseguir abrir o desafio. -->
                     <Border x:Name="ErrorPanel"
-                            Background="#16141C"
+                            Background="#101923"
                             Visibility="Collapsed">
                         <StackPanel HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
                                     Margin="12">
                             <TextBlock x:Name="ErrorText"
                                        FontSize="14"
-                                       Foreground="#B3FFFFFF"
+                                       Foreground="#9AABC0"
                                        TextAlignment="Center"
                                        TextWrapping="Wrap" />
                             <Button Content="Tentar novamente"
                                     Height="36"
                                     MinWidth="160"
                                     Margin="0,18,0,0"
-                                    Background="#292733"
-                                    Foreground="#FFFFFFFF"
-                                    BorderBrush="#1AFFFFFF"
+                                    Background="#00D395"
+                                    Foreground="#031B16"
+                                    BorderBrush="#00D395"
                                     BorderThickness="1"
                                     FontSize="14"
                                     FontWeight="SemiBold"
