@@ -11,7 +11,7 @@
 - Animação contínua no ícone do botão Atualizar durante a atualização da lista.
 - Confirmação para instalar o WireSock redesenhada com o estilo visual do GVPN, mantendo claros os detalhes do WinGet e da licença.
 - Verificação de segurança (captcha) da Proton exibida dentro do GVPN em uma janela própria com WebView2, no mesmo layout do cliente oficial, com mensagens em português e repetição apenas da solicitação que exigiu a verificação.
-- Janela de verificação de segurança com a paleta do GVPN: fundo azul-escuro, borda discreta e destaque verde.
+- Janela de verificação de segurança com a paleta do GVPN: fundo azul-escuro, borda discreta e botão principal com o mesmo gradiente verde do botão Iniciar Sessão.
 - O botão Sair agora apaga também as credenciais salvas, garantindo que o programa abra na tela de login sem login automático.
 
 ## 1.1.8 — 30 de novembro de 2026

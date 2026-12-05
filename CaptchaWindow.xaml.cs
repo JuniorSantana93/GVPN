@@ -26,7 +26,8 @@ public partial class CaptchaWindow : Window
     var BG = '#101923';
     var GREEN = '#00D395';
     var GREEN_HOVER = '#09F0BD';
-    var GREEN_TEXT = '#031B16';
+    var GREEN_GRADIENT = 'linear-gradient(100deg, #00D395, #00EAB3)';
+    var GREEN_TEXT = '#061B15';
     var PRIMARY_LABELS = ['próximo', 'proximo', 'next', 'continuar', 'verificar', 'confirmar', 'enviar', 'submit'];
 
     function injectStyle() {
@@ -80,9 +81,9 @@ public partial class CaptchaWindow : Window
     }
 
     function paint(el) {
-        el.style.setProperty('background', GREEN, 'important');
+        el.style.setProperty('background', GREEN_GRADIENT, 'important');
         el.style.setProperty('background-color', GREEN, 'important');
-        el.style.setProperty('background-image', 'none', 'important');
+        el.style.setProperty('background-image', GREEN_GRADIENT, 'important');
         el.style.setProperty('border-color', GREEN, 'important');
         el.style.setProperty('color', GREEN_TEXT, 'important');
     }
