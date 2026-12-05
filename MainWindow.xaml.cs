@@ -185,13 +185,11 @@ public partial class MainWindow : Window
                     var saved = _savedCredentials.Load();
                     _saveLogin = saved.HasValue;
                     string? sessionUser = await _proton.GetStoredUsernameAsync();
-                    bool restoreSavedCredentials = string.IsNullOrWhiteSpace(sessionUser) && saved.HasValue;
-                    string? initialUser = !string.IsNullOrWhiteSpace(sessionUser) ? sessionUser : restoreSavedCredentials ? saved!.Value.Username : null;
-                    if (initialUser is not null)
+                    if (!string.IsNullOrWhiteSpace(sessionUser))
                     {
-                        _username = initialUser;
+                        _username = sessionUser;
                         _busy = true;
-                        _serverSummary = restoreSavedCredentials ? "Autenticando…" : "Carregando servidores disponíveis…";
+                        _serverSummary = "Carregando servidores disponíveis…";
                     }
                     await InitializeWebViewAsync();
                     if (_startupCompleted)
@@ -213,31 +211,12 @@ public partial class MainWindow : Window
                             RevealStartupWindow();
                             await LoadAccountAndServersAsync(sessionUser);
                         }
-                        else if (restoreSavedCredentials && saved is { } credentials)
-                        {
-                            await PushWebStateAsync();
-                            RevealStartupWindow();
-                            var login = await LoginWithHumanVerificationAsync(credentials.Username, credentials.Password);
-                            if (login.Success)
-                            {
-                                _waitingForTwoFactor = false;
-                                _loginHint = "";
-                                await LoadAccountAndServersAsync(credentials.Username);
-                            }
-                            else
-                            {
-                                _username = "";
-                                _loginHint = credentials.Username;
-                                _saveLogin = true;
-                                _waitingForTwoFactor = login.Code == "TWO_FACTOR_REQUIRED";
-                                _loginError = await FriendlyLoginErrorAsync($"{login.Code} {login.Error ?? "Não foi possível restaurar a sessão Proton."}");
-                                _busy = false;
-                                await PushWebStateAsync();
-                            }
-                        }
                         else
                         {
+                            // Sem sessão: abre na tela de login com os dados
+                            // salvos preenchidos, sem autenticar automaticamente.
                             _username = "";
+                            _loginHint = saved?.Username ?? "";
                             await PushWebStateAsync();
                             RevealStartupWindow();
                         }
@@ -482,39 +461,14 @@ public partial class MainWindow : Window
             var result = await _proton.LoadServersAsync(username, PublishServerProgressAsync);
             if (!result.Success && IsExpiredProtonSession(result.Message))
             {
-                var saved = _savedCredentials.Load();
-                if (saved is { } credentials && string.Equals(credentials.Username, username, StringComparison.OrdinalIgnoreCase))
-                {
-                    _serverSummary = "A sessão Proton expirou. Tentando entrar novamente…";
-                    await PushWebStateAsync();
-                    var login = await LoginWithHumanVerificationAsync(credentials.Username, credentials.Password);
-                    if (login.Success)
-                    {
-                        _waitingForTwoFactor = false;
-                        _loginHint = "";
-                        result = await _proton.LoadServersAsync(username, PublishServerProgressAsync);
-                    }
-                    else
-                    {
-                        _username = "";
-                        _loginHint = username;
-                        _saveLogin = true;
-                        _waitingForTwoFactor = login.Code == "TWO_FACTOR_REQUIRED";
-                        _loginError = await FriendlyLoginErrorAsync($"{login.Code} {login.Error ?? "Não foi possível renovar a sessão Proton. Entre novamente."}");
-                        _serverSummary = _loginError;
-                        _servers.Clear();
-                        return;
-                    }
-                }
-                else
-                {
-                    _username = "";
-                    _loginHint = username;
-                    _serverSummary = "A sessão Proton expirou. Entre novamente para carregar os servidores.";
-                    _loginError = _serverSummary;
-                    _servers.Clear();
-                    return;
-                }
+                // Não autentica automaticamente com as credenciais salvas:
+                // volta para a tela de login com os dados já preenchidos.
+                _username = "";
+                _loginHint = username;
+                _serverSummary = "A sessão Proton expirou. Entre novamente para carregar os servidores.";
+                _loginError = _serverSummary;
+                _servers.Clear();
+                return;
             }
             if (!result.Success)
             {
@@ -831,13 +785,11 @@ public partial class MainWindow : Window
         }
         finally
         {
-            // Sair também precisa esquecer as credenciais salvas; caso contrário
-            // a próxima abertura faria login automático e pediria captcha.
+            // Sair encerra a sessão, mas mantém as credenciais salvas para
+            // preencher a tela de login. O login automático não é feito.
             // As remoções são independentes para que uma falha de arquivo não
             // impeça o logout da interface.
             try { _proton.ClearSession(); } catch { }
-            try { _savedCredentials.Delete(); } catch { }
-            _saveLogin = false;
             _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
             _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
             _waitingForTwoFactor = false; _loginError = error; _serverSummary = "";
