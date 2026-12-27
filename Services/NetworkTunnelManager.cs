@@ -253,19 +253,13 @@ namespace GVPN.Services
 
         private static void DeleteProfileFiles(string activeConfigPath)
         {
+            if (string.IsNullOrWhiteSpace(activeConfigPath)) return;
+
+            TryDelete(activeConfigPath);
+            TryDelete(activeConfigPath + ".tmp");
             string directory = Path.GetDirectoryName(activeConfigPath) ?? "";
-            foreach (string file in new[]
-            {
-                Path.Combine(directory, "GVPN_Tunnel.conf"),
-                Path.Combine(directory, "GVPN_Tunnel.conf.2.conf"),
-                Path.Combine(directory, "GVPN_Tunnel.conf.3.conf"),
-                Path.Combine(directory, "GVPN_Tunnel.conf.tmp"),
-                Path.Combine(directory, "GVPN_Tunnel.conf.2.conf.tmp"),
-                Path.Combine(directory, "GVPN_Tunnel.conf.3.conf.tmp"),
-                Path.Combine(directory, "GVPN_Tunnel_Split.conf"),
-                Path.Combine(directory, "GVPN_Tunnel_Split.conf.tmp")
-            })
-                TryDelete(file);
+            TryDelete(Path.Combine(directory, "GVPN_Tunnel_Split.conf"));
+            TryDelete(Path.Combine(directory, "GVPN_Tunnel_Split.conf.tmp"));
         }
 
         private async Task<(bool Success, string StatusMessage)> ConnectWithWireSockAsync(string configPath, IReadOnlyList<string> tunneledApps, CancellationToken cancellationToken)

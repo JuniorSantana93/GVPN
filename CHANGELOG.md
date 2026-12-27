@@ -15,6 +15,7 @@
 - O botão Sair encerra a sessão e mantém as credenciais salvas para preencher a tela de login, sem fazer login automático na próxima abertura.
 - Corrige a desconexão quando a conexão usa um endpoint WireGuard alternativo e confirma que o serviço parou antes de informar que a VPN foi desconectada.
 - Limpa perfis WireGuard e arquivos temporários gerados após falhas, logout e desconexão.
+- Preserva os perfis dos endpoints restantes durante as tentativas de fallback e limpa os arquivos após concluir a conexão.
 - Compartilha um único perfil de dados do WebView2 entre a interface e a verificação de segurança da Proton, removendo o perfil separado antigo do CAPTCHA.
 
 ## 1.1.8 — 30 de novembro de 2026
