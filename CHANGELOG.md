@@ -13,6 +13,9 @@
 - Verificação de segurança (captcha) da Proton exibida dentro do GVPN em uma janela própria com WebView2, no mesmo layout do cliente oficial, com mensagens em português e repetição apenas da solicitação que exigiu a verificação.
 - Janela de verificação de segurança com a paleta do GVPN: fundo azul-escuro, borda discreta e botão principal com o mesmo gradiente verde do botão Iniciar Sessão.
 - O botão Sair encerra a sessão e mantém as credenciais salvas para preencher a tela de login, sem fazer login automático na próxima abertura.
+- Corrige a desconexão quando a conexão usa um endpoint WireGuard alternativo e confirma que o serviço parou antes de informar que a VPN foi desconectada.
+- Limpa perfis WireGuard e arquivos temporários gerados após falhas, logout e desconexão.
+- Compartilha um único perfil de dados do WebView2 entre a interface e a verificação de segurança da Proton, removendo o perfil separado antigo do CAPTCHA.
 
 ## 1.1.8 — 30 de novembro de 2026
 
@@ -22,3 +25,4 @@
 - [Ver diferenças desde a versão 1.1.7](https://github.com/JuniorSantana93/GVPN/compare/v1.1.7...v1.1.8).
 
 O GVPN é um projeto comunitário independente e não é afiliado à Proton AG. Mudanças nos serviços Proton podem exigir ajustes futuros na integração.
+

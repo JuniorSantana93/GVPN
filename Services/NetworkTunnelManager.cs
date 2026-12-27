@@ -180,6 +180,11 @@ namespace GVPN.Services
             try
             {
                 StopConnectionHealthMonitor();
+                if (!string.IsNullOrWhiteSpace(_activeConfigPath))
+                    configPath = _activeConfigPath;
+                else if (!IsConnected && _wireSockProcess is null && _wireSockJob is null)
+                    return;
+
                 if (_usingWireSock || _wireSockProcess is not null || _wireSockJob is not null)
                 {
                     if (_wireSockProcess is { } wsProcess)
@@ -192,7 +197,11 @@ namespace GVPN.Services
                             await wsProcess.WaitForExitAsync(timeout.Token);
                         }
                         catch (InvalidOperationException) { }
-                        catch (TaskCanceledException) { }
+                        catch (TaskCanceledException ex)
+                        {
+                            if (!wsProcess.HasExited)
+                                throw new TimeoutException("O processo WireSock não encerrou dentro do tempo limite.", ex);
+                        }
                         finally
                         {
                             wsProcess.Dispose();
@@ -205,31 +214,58 @@ namespace GVPN.Services
                     _activeProbe = null;
                     _activeConfigPath = "";
                     IsConnected = false;
-                    TryDelete(Path.Combine(Path.GetDirectoryName(configPath)!, "GVPN_Tunnel_Split.conf"));
+                    DeleteProfileFiles(configPath);
                     return;
                 }
                 string name = Path.GetFileNameWithoutExtension(configPath);
                 string? exe = _wireGuardExe ?? FindWireGuardExecutable();
-                if (exe != null && !string.IsNullOrWhiteSpace(name))
+                if (exe is null || string.IsNullOrWhiteSpace(name))
+                    throw new InvalidOperationException("Não foi possível localizar o WireGuard para encerrar o túnel ativo.");
+
+                await RunProcessAsync(exe, $"/uninstalltunnelservice \"{name}\"", 15000);
+                string service = "WireGuardTunnel$" + name;
+                bool stopped = false;
+                for (int i = 0; i < 10; i++)
                 {
-                    await RunProcessAsync(exe, $"/uninstalltunnelservice \"{name}\"", 15000);
-                    string service = "WireGuardTunnel$" + name;
-                    for (int i = 0; i < 10; i++)
+                    var result = await RunProcessAsync("sc.exe", $"query \"{service}\"", 5000);
+                    if (result.Output.Contains("STOPPED", StringComparison.OrdinalIgnoreCase) ||
+                        (result.ExitCode != 0 && result.Output.Contains("1060", StringComparison.Ordinal)))
                     {
-                        var result = await RunProcessAsync("sc.exe", $"query \"{service}\"", 5000);
-                        if (result.ExitCode != 0 || result.Output.Contains("STOPPED", StringComparison.OrdinalIgnoreCase)) break;
-                        await Task.Delay(300);
+                        stopped = true;
+                        break;
                     }
+                    await Task.Delay(300);
                 }
-            }
-            finally
-            {
+                if (!stopped)
+                    throw new InvalidOperationException($"O serviço {service} continua ativo após solicitar a desconexão.");
+
                 IsConnected = false;
                 _usingWireSock = false;
                 _activeProbe = null;
                 _activeConfigPath = "";
+                DeleteProfileFiles(configPath);
+            }
+            finally
+            {
                 _disconnectGate.Release();
             }
+        }
+
+        private static void DeleteProfileFiles(string activeConfigPath)
+        {
+            string directory = Path.GetDirectoryName(activeConfigPath) ?? "";
+            foreach (string file in new[]
+            {
+                Path.Combine(directory, "GVPN_Tunnel.conf"),
+                Path.Combine(directory, "GVPN_Tunnel.conf.2.conf"),
+                Path.Combine(directory, "GVPN_Tunnel.conf.3.conf"),
+                Path.Combine(directory, "GVPN_Tunnel.conf.tmp"),
+                Path.Combine(directory, "GVPN_Tunnel.conf.2.conf.tmp"),
+                Path.Combine(directory, "GVPN_Tunnel.conf.3.conf.tmp"),
+                Path.Combine(directory, "GVPN_Tunnel_Split.conf"),
+                Path.Combine(directory, "GVPN_Tunnel_Split.conf.tmp")
+            })
+                TryDelete(file);
         }
 
         private async Task<(bool Success, string StatusMessage)> ConnectWithWireSockAsync(string configPath, IReadOnlyList<string> tunneledApps, CancellationToken cancellationToken)
@@ -572,12 +608,15 @@ namespace GVPN.Services
             int exitCode;
             try { exitCode = process.ExitCode; } catch { exitCode = -1; }
             bool wasConnected = IsConnected;
+            var probe = _activeProbe;
+            string activeConfigPath = _activeConfigPath;
             _wireSockProcess = null;
             CloseWireSockJob();
             IsConnected = false;
             StopConnectionHealthMonitor();
-            TryDelete(Path.Combine(Path.GetDirectoryName(_activeConfigPath) ?? "", "GVPN_Tunnel_Split.conf"));
-            var probe = _activeProbe;
+            _activeConfigPath = "";
+            _activeProbe = null;
+            DeleteProfileFiles(activeConfigPath);
             if (wasConnected && probe is not null) _ = ReportUnexpectedWireSockExitAsync(probe, exitCode);
             else ConnectionLost?.Invoke(this, $"O processo WireSock encerrou durante a conexão (código {exitCode}).");
         }
@@ -778,3 +817,4 @@ namespace GVPN.Services
         }
     }
 }
+

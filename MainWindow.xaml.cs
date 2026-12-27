@@ -300,12 +300,10 @@ public partial class MainWindow : Window
 
     private async Task InitializeWebViewAsync()
     {
-        string webViewDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GVPN", "WebView2");
-        Directory.CreateDirectory(webViewDataFolder);
         WebView2 webView = AppWebView ?? CreateWebViewControl();
         if (webView.CoreWebView2 is null)
         {
-            var webViewEnvironment = await CoreWebView2Environment.CreateAsync(userDataFolder: webViewDataFolder);
+            var webViewEnvironment = await WebViewEnvironmentProvider.GetAsync();
             await webView.EnsureCoreWebView2Async(webViewEnvironment);
         }
         CoreWebView2 core = webView.CoreWebView2 ?? throw new InvalidOperationException("O WebView2 não foi inicializado.");
@@ -574,7 +572,7 @@ public partial class MainWindow : Window
         if (_tunnel.IsConnected)
         {
             _busy = true; await PushWebStateAsync();
-            try { await _tunnel.DisconnectAsync(_proton.ProfileFile); _connectedServer = null; _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop(); }
+            try { await _tunnel.DisconnectAsync(_proton.ProfileFile); _proton.ClearProfiles(); _connectedServer = null; _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop(); }
             catch (Exception ex) { _connectionStatus = $"Falha ao desconectar: {ex.Message}"; }
             finally { _busy = false; await PushWebStateAsync(); }
             return;
@@ -588,11 +586,13 @@ public partial class MainWindow : Window
         await PushWebStateAsync();
         using var connectionAttempt = new CancellationTokenSource();
         _connectionAttemptCancellation = connectionAttempt;
+        List<string> generatedProfilePaths = [];
         try
         {
             RefreshDiscordSplitAppPaths();
             var generated = await _proton.GenerateProfilesAsync(_username, server);
             if (!generated.Success) { _connectionStatus = "FALHA AO GERAR PERFIL"; _serverSummary = generated.Message; _connectedServer = null; return; }
+            generatedProfilePaths = generated.ProfilePaths;
 
             if (!_tunnel.HasWireSock && autoReconnect && _tunneledApps.Count > 0)
             {
@@ -654,14 +654,22 @@ public partial class MainWindow : Window
                 if (connected.Success)
                 {
                     foreach (string unusedProfile in generated.ProfilePaths.Where(path => !string.Equals(path, generated.ProfilePaths[i], StringComparison.OrdinalIgnoreCase)))
-                        try { File.Delete(unusedProfile); } catch (IOException) { }
+                    {
+                        try { File.Delete(unusedProfile); }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
                     break;
                 }
             }
             if (!connected.Success)
             {
                 foreach (string failedProfile in generated.ProfilePaths)
-                    try { File.Delete(failedProfile); } catch (IOException) { }
+                {
+                    try { File.Delete(failedProfile); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
                 _connectionStatus = "FALHA NA CONEXÃO";
                 _serverSummary = generated.ProfilePaths.Count > 1
                     ? $"Nenhum dos {generated.ProfilePaths.Count} endpoints WireGuard deste servidor confirmou a saída pela VPN. Último erro: {connected.StatusMessage}"
@@ -682,6 +690,13 @@ public partial class MainWindow : Window
         catch (Exception ex) { _connectionStatus = "FALHA NA CONEXÃO"; _serverSummary = ex.Message; _connectedServer = null; }
         finally
         {
+            if (!_tunnel.IsConnected)
+                foreach (string profilePath in generatedProfilePaths)
+                {
+                    try { File.Delete(profilePath); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             if (ReferenceEquals(_connectionAttemptCancellation, connectionAttempt)) _connectionAttemptCancellation = null;
             if (!autoReconnect) _busy = false;
             if (!_shutdownInProgress) await PushWebStateAsync();
@@ -774,25 +789,22 @@ public partial class MainWindow : Window
     private async Task LogoutAsync()
     {
         _busy = true; await PushWebStateAsync();
-        string error = "";
         try
         {
             if (_tunnel.IsConnected) await _tunnel.DisconnectAsync(_proton.ProfileFile);
+            _proton.ClearSession();
+            _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
+            _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
+            _waitingForTwoFactor = false; _loginError = ""; _serverSummary = "";
         }
         catch (Exception ex)
         {
-            error = $"Não foi possível encerrar a sessão com segurança: {ex.Message}";
+            _loginError = _tunnel.IsConnected
+                ? $"Não foi possível desconectar a VPN; a sessão continua ativa: {ex.Message}"
+                : $"Não foi possível limpar os dados da sessão: {ex.Message}";
         }
         finally
         {
-            // Sair encerra a sessão, mas mantém as credenciais salvas para
-            // preencher a tela de login. O login automático não é feito.
-            // As remoções são independentes para que uma falha de arquivo não
-            // impeça o logout da interface.
-            try { _proton.ClearSession(); } catch { }
-            _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
-            _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
-            _waitingForTwoFactor = false; _loginError = error; _serverSummary = "";
             _busy = false; await PushWebStateAsync();
         }
     }
@@ -1260,22 +1272,33 @@ public partial class MainWindow : Window
         try
         {
             await Task.Run(() => _tunnel.DisconnectAsync(_proton.ProfileFile));
+            _proton.ClearProfiles();
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"Falha ao encerrar o túnel durante a saída: {ex}");
-        }
-        finally
-        {
             await Dispatcher.InvokeAsync(() =>
             {
-                _shutdownComplete = true;
-                _allowExit = true;
-                _trayIcon?.Dispose();
-                _trayIcon = null;
-                Close();
+                _shutdownInProgress = false;
+                _allowExit = false;
+                Show();
+                ShowInTaskbar = true;
+                Activate();
+                MessageBox.Show(this,
+                    $"O GVPN permaneceu aberto porque não foi possível confirmar o encerramento do túnel. {ex.Message}",
+                    "Falha ao desconectar", MessageBoxButton.OK, MessageBoxImage.Warning);
             });
+            return;
         }
+
+        await Dispatcher.InvokeAsync(() =>
+        {
+            _shutdownComplete = true;
+            _allowExit = true;
+            _trayIcon?.Dispose();
+            _trayIcon = null;
+            Close();
+        });
     }
 
     private void ShowAccount() => MessageBox.Show($"Conta Proton: {_username}\n{(_isFree ? "Plano Free" : "Plano Premium")}\n{_serverSummary}", "Minha Conta", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1418,3 +1441,4 @@ public partial class MainWindow : Window
         public string ServerRegion { get; set; } = "";
     }
 }
+

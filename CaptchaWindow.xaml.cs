@@ -1,11 +1,10 @@
 using System;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using GVPN.Services;
 using Microsoft.Web.WebView2.Core;
 
 namespace GVPN;
@@ -200,8 +199,6 @@ public partial class CaptchaWindow : Window
     // 8 + 8 content padding + 24 bottom + 2 border).
     private const int WindowChromeHeight = 98;
 
-    private static readonly SemaphoreSlim EnvironmentGate = new(1, 1);
-    private static CoreWebView2Environment? _environment;
     private readonly string _captchaUrl;
     private bool _initialized;
     private bool _closed;
@@ -244,7 +241,7 @@ public partial class CaptchaWindow : Window
 
         try
         {
-            CoreWebView2Environment environment = await GetEnvironmentAsync();
+            CoreWebView2Environment environment = await WebViewEnvironmentProvider.GetAsync();
             if (_closed) return;
 
             await CaptchaWebView.EnsureCoreWebView2Async(environment);
@@ -275,27 +272,6 @@ public partial class CaptchaWindow : Window
             if (_closed) return;
             ShowError($"Não foi possível iniciar a verificação de segurança: {ex.Message}");
         }
-    }
-
-    private static async System.Threading.Tasks.Task<CoreWebView2Environment> GetEnvironmentAsync()
-    {
-        if (_environment is not null) return _environment;
-
-        await EnvironmentGate.WaitAsync();
-        try
-        {
-            if (_environment is null)
-            {
-                string userDataFolder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "GVPN", "WebView2-Captcha");
-                Directory.CreateDirectory(userDataFolder);
-                _environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userDataFolder);
-            }
-
-            return _environment;
-        }
-        finally { EnvironmentGate.Release(); }
     }
 
     private void Navigate()
@@ -490,3 +466,4 @@ public partial class CaptchaWindow : Window
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref uint value, uint valueSize);
 }
+

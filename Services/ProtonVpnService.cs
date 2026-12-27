@@ -84,8 +84,25 @@ namespace GVPN.Services
 
         public void ClearSession()
         {
-            _direct.DeleteSession();
-            if (File.Exists(_profileFile)) File.Delete(_profileFile);
+            try { _direct.DeleteSession(); }
+            finally { ClearProfiles(); }
+        }
+
+        public void ClearProfiles()
+        {
+            string directory = Path.GetDirectoryName(_profileFile)!;
+            foreach (string path in new[]
+            {
+                _profileFile,
+                _profileFile + ".2.conf",
+                _profileFile + ".3.conf",
+                _profileFile + ".tmp",
+                _profileFile + ".2.conf.tmp",
+                _profileFile + ".3.conf.tmp",
+                Path.Combine(directory, "GVPN_Tunnel_Split.conf"),
+                Path.Combine(directory, "GVPN_Tunnel_Split.conf.tmp")
+            })
+                if (File.Exists(path)) File.Delete(path);
         }
 
     }
@@ -129,3 +146,4 @@ namespace GVPN.Services
         public bool Exists => File.Exists(_path);
     }
 }
+

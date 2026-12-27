@@ -261,6 +261,7 @@ internal sealed class ProtonDirectApi : IDisposable
 
         byte[] seed = RandomNumberGenerator.GetBytes(32);
         byte[] privateKey = [];
+        var profilePaths = new List<string>(physicalServers.Count);
         try
         {
             var signingKey = new Ed25519PrivateKeyParameters(seed, 0);
@@ -290,7 +291,6 @@ internal sealed class ProtonDirectApi : IDisposable
             string[] dns = ["10.2.0.1", "2a07:b944::2:1"];
             string[] allowedIps = ["0.0.0.0/0", "::/0"];
             string privateKeyText = Convert.ToBase64String(privateKey);
-            var profilePaths = new List<string>(physicalServers.Count);
             Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
             for (int i = 0; i < physicalServers.Count; i++)
             {
@@ -298,14 +298,29 @@ internal sealed class ProtonDirectApi : IDisposable
                 string config = $"[Interface]\nPrivateKey = {privateKeyText}\nAddress = 10.2.0.2/32, 2a07:b944::2:2/128\nDNS = {string.Join(", ", dns)}\n\n[Peer]\nPublicKey = {physical.X25519PublicKey}\nAllowedIPs = {string.Join(", ", allowedIps)}\nEndpoint = {physical.EntryIP}:51820\nPersistentKeepalive = 10\n";
                 string profilePath = i == 0 ? outputPath : $"{outputPath}.{i + 1}.conf";
                 string temporary = profilePath + ".tmp";
-                await File.WriteAllTextAsync(temporary, config, new UTF8Encoding(false));
-                File.Move(temporary, profilePath, overwrite: true);
-                profilePaths.Add(profilePath);
+                try
+                {
+                    await File.WriteAllTextAsync(temporary, config, new UTF8Encoding(false));
+                    File.Move(temporary, profilePath, overwrite: true);
+                    profilePaths.Add(profilePath);
+                }
+                finally
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
             return (true, $"{profilePaths.Count} endpoint(s) WireGuard preparados para {logical.Name} ({logical.ExitCountry}).", profilePaths);
         }
-        catch (Exception ex) when (ex is CryptographicException or IOException or HttpRequestException)
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or HttpRequestException)
         {
+            foreach (string profilePath in profilePaths)
+            {
+                try { if (File.Exists(profilePath)) File.Delete(profilePath); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
             return (false, $"Não foi possível gerar o perfil WireGuard: {ex.Message}", []);
         }
         finally
@@ -533,3 +548,4 @@ internal sealed class ProtonDirectApi : IDisposable
     private sealed class PhysicalServer { public string EntryIP { get; set; } = ""; public string X25519PublicKey { get; set; } = ""; public int Status { get; set; } public string? ServicesDownReason { get; set; } }
     private sealed class VpnCertificateResponse { public int Code { get; set; } public string? Error { get; set; } }
 }
+
