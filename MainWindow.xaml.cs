@@ -52,6 +52,7 @@ public partial class MainWindow : Window
         }
         """;
     private readonly ProtonVpnService _proton = new();
+    private readonly UrbanVpnGuestService _urbanGuest = new();
     private readonly SavedProtonCredentials _savedCredentials = new();
     private readonly NetworkTunnelManager _tunnel = new();
     private readonly DispatcherTimer _connectionTimer;
@@ -70,9 +71,11 @@ public partial class MainWindow : Window
     private string _loginError = "";
     private string _connectionStatus = "VPN DESCONECTADA";
     private bool _busy;
+    private bool _refreshingServers;
     private bool _waitingForTwoFactor;
     private bool _saveLogin;
     private bool _isFree = true;
+    private bool _isUrbanGuest;
     private bool _updateAvailable;
     private bool _showStartupUpdatePrompt;
     private bool _updateApplying;
@@ -104,6 +107,8 @@ public partial class MainWindow : Window
     private ProtonServer? _connectedServer;
     private DateTime _connectedAt;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
+
+    private string ActiveProfilePath => _isUrbanGuest ? _urbanGuest.ProfilePath : _proton.ProfileFile;
 
     public MainWindow()
     {
@@ -362,7 +367,7 @@ public partial class MainWindow : Window
             using var message = JsonDocument.Parse(e.WebMessageAsJson);
             var root = message.RootElement;
             string action = ReadString(root, "action");
-            if (_busy && (action is "connect" or "disconnect" or "refresh" or "login")) return;
+            if (_busy && (action is "connect" or "disconnect" or "refresh" or "login" or "urban-guest")) return;
             switch (action)
             {
                 case "ui-ready":
@@ -374,6 +379,7 @@ public partial class MainWindow : Window
                     Debug.WriteLine($"Falha ao renderizar a interface GVPN: {ReadString(root, "message")}");
                     break;
                 case "login": await LoginAsync(root); break;
+                case "urban-guest": await EnterUrbanGuestAsync(); break;
                 case "create-account": OpenProtonSignup(); break;
                 case "select-server": await SelectServerAsync(ReadString(root, "name")); break;
                 case "sort":
@@ -422,6 +428,7 @@ public partial class MainWindow : Window
             return;
         }
         _busy = true; _loginError = "";
+        _isUrbanGuest = false;
         _loginHint = username;
         _saveLogin = ReadBool(root, "saveLogin");
         if (!_saveLogin) _savedCredentials.Delete();
@@ -504,21 +511,77 @@ public partial class MainWindow : Window
         await PushWebStateAsync();
     }
 
+    private async Task EnterUrbanGuestAsync()
+    {
+        _busy = true;
+        _isUrbanGuest = true;
+        _username = "Convidado UrbanVPN";
+        _loginHint = "";
+        _loginError = "";
+        _servers.Clear();
+        _selectedServer = "";
+        _serverSummary = "Registrando uma sessão convidado da UrbanVPN…";
+        await PushWebStateAsync();
+        try
+        {
+            var result = await _urbanGuest.EnterGuestAsync(PublishServerProgressAsync);
+            if (!result.Success)
+            {
+                _username = "";
+                _isUrbanGuest = false;
+                _servers.Clear();
+                _loginError = result.Message;
+                _serverSummary = result.Message;
+                return;
+            }
+
+            _servers = result.Servers;
+            _isFree = true;
+            _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
+            _serverSummary = result.Message;
+            _connectionStatus = "VPN DESCONECTADA";
+            _loginError = "";
+            ApplyStartMinimized();
+        }
+        catch (Exception ex)
+        {
+            _username = "";
+            _isUrbanGuest = false;
+            _loginError = $"Não foi possível iniciar o modo convidado da UrbanVPN: {ex.Message}";
+            _serverSummary = _loginError;
+        }
+        finally
+        {
+            _busy = false;
+            await PushWebStateAsync();
+        }
+    }
+
     private async Task RefreshServersAsync()
     {
         if (string.IsNullOrWhiteSpace(_username)) return;
+        _refreshingServers = true;
         _busy = true; _serverSummary = "Atualizando servidores e latência…";
         await PushWebStateAsync();
         try
         {
-            var result = await _proton.LoadServersAsync(_username, PublishServerProgressAsync);
+            var result = _isUrbanGuest
+                ? await _urbanGuest.RefreshServersAsync(PublishServerProgressAsync)
+                : await _proton.LoadServersAsync(_username, PublishServerProgressAsync);
             if (!result.Success) { _serverSummary = result.Message; return; }
-            _servers = result.Servers; _isFree = result.IsFree; _serverSummary = result.Message;
+            _servers = result.Servers;
+            if (!_isUrbanGuest) _isFree = result.IsFree;
+            _serverSummary = result.Message;
             if (!_tunnel.IsConnected || !_servers.Any(s => s.Name == _selectedServer))
                 _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
         }
         catch (Exception ex) { _serverSummary = ex.Message; }
-        finally { _busy = false; await PushWebStateAsync(); }
+        finally
+        {
+            _refreshingServers = false;
+            _busy = false;
+            await PushWebStateAsync();
+        }
     }
 
     private async Task SelectServerAsync(string serverName)
@@ -541,10 +604,12 @@ public partial class MainWindow : Window
             await PushWebStateAsync();
             try
             {
-                await _tunnel.DisconnectAsync(_proton.ProfileFile);
+                await _tunnel.DisconnectAsync(ActiveProfilePath);
+                string? releaseMessage = await ReleaseActivePeerAsync();
                 _connectedServer = null;
                 _connectionTimer.Stop();
                 _connectionStatus = "VPN DESCONECTADA";
+                if (!string.IsNullOrWhiteSpace(releaseMessage)) _serverSummary = releaseMessage;
             }
             catch (Exception ex)
             {
@@ -572,17 +637,30 @@ public partial class MainWindow : Window
         if (_tunnel.IsConnected)
         {
             _busy = true; await PushWebStateAsync();
-            try { await _tunnel.DisconnectAsync(_proton.ProfileFile); _proton.ClearProfiles(); _connectedServer = null; _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop(); }
+            try
+            {
+                await _tunnel.DisconnectAsync(ActiveProfilePath);
+                string? releaseMessage = await ReleaseActivePeerAsync();
+                _proton.ClearProfiles();
+                _connectedServer = null;
+                _connectionStatus = "VPN DESCONECTADA";
+                _connectionTimer.Stop();
+                if (!string.IsNullOrWhiteSpace(releaseMessage)) _serverSummary = releaseMessage;
+            }
             catch (Exception ex) { _connectionStatus = $"Falha ao desconectar: {ex.Message}"; }
             finally { _busy = false; await PushWebStateAsync(); }
             return;
         }
         var server = _servers.FirstOrDefault(s => s.Name == _selectedServer);
         if (server is null) { _serverSummary = "Selecione um servidor da lista."; await PushWebStateAsync(); return; }
+        if (_isUrbanGuest && _urbanGuest.HasActivePeer)
+            _ = await _urbanGuest.DisconnectPeerAsync();
         _busy = true;
         _connectionStatus = autoReconnect ? $"RECONEXÃO AUTOMÁTICA ({reconnectAttempt}/5)…" : "PREPARANDO CONEXÃO…";
         _connectedServer = server;
-        _serverSummary = autoReconnect ? $"Gerando um novo perfil para o servidor {server.Name}…" : "Solicitando o perfil WireGuard à Proton…";
+        _serverSummary = autoReconnect ? $"Gerando um novo perfil para o servidor {server.Name}…" : _isUrbanGuest
+            ? "Registrando o peer WireGuard convidado na UrbanVPN…"
+            : "Solicitando o perfil WireGuard à Proton…";
         await PushWebStateAsync();
         using var connectionAttempt = new CancellationTokenSource();
         _connectionAttemptCancellation = connectionAttempt;
@@ -590,8 +668,17 @@ public partial class MainWindow : Window
         try
         {
             RefreshDiscordSplitAppPaths();
-            var generated = await _proton.GenerateProfilesAsync(_username, server);
-            if (!generated.Success) { _connectionStatus = "FALHA AO GERAR PERFIL"; _serverSummary = generated.Message; _connectedServer = null; return; }
+            var generated = _isUrbanGuest
+                ? await _urbanGuest.GenerateProfileAsync(server)
+                : await _proton.GenerateProfilesAsync(_username, server);
+            if (!generated.Success)
+            {
+                if (_isUrbanGuest) _ = await _urbanGuest.DisconnectPeerAsync();
+                _connectionStatus = "FALHA AO GERAR PERFIL";
+                _serverSummary = generated.Message;
+                _connectedServer = null;
+                return;
+            }
             generatedProfilePaths = generated.ProfilePaths;
 
             if (!_tunnel.HasWireSock && autoReconnect && _tunneledApps.Count > 0)
@@ -646,7 +733,7 @@ public partial class MainWindow : Window
                     ? $"RECONEXÃO AUTOMÁTICA ({reconnectAttempt}/5)…"
                     : generated.ProfilePaths.Count > 1 ? $"TESTANDO ENDPOINT ({i + 1}/{generated.ProfilePaths.Count})…" : "INICIANDO TÚNEL VPN…";
                 _serverSummary = i == 0
-                    ? "Validando a conexão WireGuard com a Proton…"
+                    ? _isUrbanGuest ? "Validando a conexão WireGuard com a UrbanVPN…" : "Validando a conexão WireGuard com a Proton…"
                     : $"O endpoint anterior não confirmou a conexão. Tentando outra rota do servidor {server.Name}…";
                 await PushWebStateAsync();
                 if (connectionAttempt.IsCancellationRequested) break;
@@ -691,12 +778,17 @@ public partial class MainWindow : Window
         finally
         {
             if (!_tunnel.IsConnected)
+            {
+                if (_isUrbanGuest)
+                    try { _ = await _urbanGuest.DisconnectPeerAsync(); }
+                    catch (Exception ex) { Debug.WriteLine($"Falha ao remover peer UrbanVPN após tentativa: {ex.Message}"); }
                 foreach (string profilePath in generatedProfilePaths)
                 {
                     try { File.Delete(profilePath); }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
+            }
             if (ReferenceEquals(_connectionAttemptCancellation, connectionAttempt)) _connectionAttemptCancellation = null;
             if (!autoReconnect) _busy = false;
             if (!_shutdownInProgress) await PushWebStateAsync();
@@ -791,11 +883,14 @@ public partial class MainWindow : Window
         _busy = true; await PushWebStateAsync();
         try
         {
-            if (_tunnel.IsConnected) await _tunnel.DisconnectAsync(_proton.ProfileFile);
-            _proton.ClearSession();
+            if (_tunnel.IsConnected) await _tunnel.DisconnectAsync(ActiveProfilePath);
+            string? releaseMessage = await ReleaseActivePeerAsync();
+            if (_isUrbanGuest) _urbanGuest.CancelCityLookups();
+            if (!_isUrbanGuest) _proton.ClearSession();
             _username = ""; _loginHint = ""; _servers.Clear(); _selectedServer = ""; _connectedServer = null;
             _connectionStatus = "VPN DESCONECTADA"; _connectionTimer.Stop();
-            _waitingForTwoFactor = false; _loginError = ""; _serverSummary = "";
+            _waitingForTwoFactor = false; _loginError = ""; _serverSummary = releaseMessage ?? "";
+            _isUrbanGuest = false;
         }
         catch (Exception ex)
         {
@@ -808,6 +903,10 @@ public partial class MainWindow : Window
             _busy = false; await PushWebStateAsync();
         }
     }
+
+    private Task<string?> ReleaseActivePeerAsync() => _isUrbanGuest
+        ? _urbanGuest.DisconnectPeerAsync()
+        : Task.FromResult<string?>(null);
 
     private void AddSplitApp()
     {
@@ -939,8 +1038,12 @@ public partial class MainWindow : Window
             "SG" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 40'><path fill='#ed2939' d='M0 0h60v20H0z'/><path fill='#fff' d='M0 20h60v20H0z'/><path fill='#fff' d='M19 7a8 8 0 1 0 0 14 7 7 0 1 1 0-14'/><g fill='#fff'><circle cx='24' cy='7' r='1.3'/><circle cx='29' cy='11' r='1.3'/><circle cx='27' cy='17' r='1.3'/><circle cx='21' cy='17' r='1.3'/><circle cx='19' cy='11' r='1.3'/></g></svg>",
             "MX" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 40'><path fill='#006847' d='M0 0h20v40H0z'/><path fill='#fff' d='M20 0h20v40H20z'/><path fill='#ce1126' d='M40 0h20v40H40z'/><circle cx='30' cy='20' r='5.5' fill='#a87935'/><path d='M27 23c1-3 1-7 3-9l2 3 2-1-1 4 2 2-3 1-1 3-2-2z' fill='#79552d'/><path d='M24.5 23c1 4 3 6 5.5 6m5.5-6c-1 4-3 6-5.5 6' fill='none' stroke='#287447' stroke-width='1.4'/></svg>",
             "AU" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 40'><path fill='#012169' d='M0 0h60v40H0z'/><path stroke='#fff' stroke-width='7' d='m0 0 30 20M30 0 0 20'/><path stroke='#c8102e' stroke-width='3' d='m0 0 30 20M30 0 0 20'/><path stroke='#fff' stroke-width='9' d='M15 0v20M0 10h30'/><path stroke='#c8102e' stroke-width='4' d='M15 0v20M0 10h30'/><circle cx='44' cy='12' r='2' fill='#fff'/><circle cx='50' cy='24' r='2' fill='#fff'/><circle cx='39' cy='30' r='2' fill='#fff'/></svg>",
-            _ => $"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 40'><rect width='60' height='40' rx='4' fill='#26384b'/><path fill='#00d395' d='M0 0h60v7H0z'/><text x='30' y='27' text-anchor='middle' font-family='Arial' font-size='18' font-weight='700' fill='white'>{(country.Length == 2 ? country.ToUpperInvariant() : "??")}</text></svg>"
+            _ => ""
         };
+        if (string.IsNullOrEmpty(svg) && country.Length == 2 && country.All(char.IsAsciiLetter))
+            return $"https://flagcdn.com/w80/{country.ToLowerInvariant()}.png";
+        if (string.IsNullOrEmpty(svg))
+            svg = $"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 40'><rect width='60' height='40' rx='4' fill='#26384b'/><path fill='#00d395' d='M0 0h60v7H0z'/><text x='30' y='27' text-anchor='middle' font-family='Arial' font-size='18' font-weight='700' fill='white'>{(country.Length == 2 ? country.ToUpperInvariant() : "??")}</text></svg>";
         return "data:image/svg+xml;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(svg));
     }
 
@@ -1168,7 +1271,7 @@ public partial class MainWindow : Window
     {
         try { if (File.Exists(_settingsFile)) _settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_settingsFile)) ?? new(); }
         catch { _settings = new(); }
-        _sort = _settings.ServerSort is "Ordem alfabética" or "Região" or "Ping (menor primeiro)"
+        _sort = _settings.ServerSort is "Ordem alfabética" or "Ping (menor primeiro)"
             ? _settings.ServerSort
             : "Ordem alfabética";
         _region = _settings.ServerRegion ?? "";
@@ -1271,8 +1374,12 @@ public partial class MainWindow : Window
     {
         try
         {
-            await Task.Run(() => _tunnel.DisconnectAsync(_proton.ProfileFile));
+            await Task.Run(() => _tunnel.DisconnectAsync(ActiveProfilePath));
+            string? releaseMessage = await ReleaseActivePeerAsync();
+            if (!string.IsNullOrWhiteSpace(releaseMessage))
+                Debug.WriteLine(releaseMessage);
             _proton.ClearProfiles();
+            _urbanGuest.Dispose();
         }
         catch (Exception ex)
         {
@@ -1301,7 +1408,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private void ShowAccount() => MessageBox.Show($"Conta Proton: {_username}\n{(_isFree ? "Plano Free" : "Plano Premium")}\n{_serverSummary}", "Minha Conta", MessageBoxButton.OK, MessageBoxImage.Information);
+    private void ShowAccount() => MessageBox.Show($"{(_isUrbanGuest ? "Modo convidado UrbanVPN" : "Conta Proton")}: {_username}\n{(_isFree ? "Plano Free" : "Plano Premium")}\n{_serverSummary}", "Minha Conta", MessageBoxButton.OK, MessageBoxImage.Information);
     private void OpenSupport() { try { Process.Start(new ProcessStartInfo("https://protonvpn.com/support/") { UseShellExecute = true }); } catch (Exception ex) { MessageBox.Show(ex.Message, "GVPN", MessageBoxButton.OK, MessageBoxImage.Error); } }
     private void OpenProtonSignup()
     {
@@ -1393,17 +1500,19 @@ public partial class MainWindow : Window
         var saved = _savedCredentials.Load();
         var servers = _servers.Select(s =>
         {
-            string countryName; try { countryName = new System.Globalization.RegionInfo(s.Country).DisplayName; } catch { countryName = s.Country; }
+            string countryName = CountryNamesPtBr.Get(s.Country);
+            string displayName = CountryNamesPtBr.GetServerName(s.Name, s.Country);
             string flag = GetFlagDataUri(s.Country);
-            return new { name = s.Name, country = s.Country, countryName, city = s.City, tier = s.Tier, load = s.Load, pingMs = s.PingMs, pingDisplay = s.PingDisplay, flag };
+            string city = string.Equals(s.City, countryName, StringComparison.OrdinalIgnoreCase) ? "" : s.City;
+            return new { name = s.Name, displayName, country = s.Country, countryName, city, tier = s.Tier, load = s.LoadKnown ? s.Load : (int?)null, pingMs = s.PingMs, pingDisplay = s.PingDisplay, flag };
         }).ToArray();
-        var active = _connectedServer is null ? new { name = "", city = "", pingDisplay = "—" } : new { name = _connectedServer.Name, city = _connectedServer.City, pingDisplay = _connectedServer.PingDisplay };
+        var active = _connectedServer is null ? new { name = "", displayName = "", city = "", pingDisplay = "—" } : new { name = _connectedServer.Name, displayName = CountryNamesPtBr.GetServerName(_connectedServer.Name, _connectedServer.Country), city = _connectedServer.City, pingDisplay = _connectedServer.PingDisplay };
         var state = new
         {
-            authenticated = !string.IsNullOrWhiteSpace(_username), username = _username,
+            authenticated = !string.IsNullOrWhiteSpace(_username), username = _username, isUrbanGuest = _isUrbanGuest,
             loginHint = _loginHint, savedUsername = saved?.Username ?? "",
             saveLogin = _saveLogin || saved.HasValue, savedPassword = saved?.Password ?? "",
-            error = _loginError, busy = _busy, twoFactor = _waitingForTwoFactor,
+            error = _loginError, busy = _busy, refreshingServers = _refreshingServers, twoFactor = _waitingForTwoFactor,
             plan = _isFree ? "Plano Free" : "Plano Premium", connected = _tunnel.IsConnected,
             status = _connectionStatus, duration = ConnectionDuration, activeServer = active,
             servers, selected = _selectedServer, sort = _sort, region = _region,

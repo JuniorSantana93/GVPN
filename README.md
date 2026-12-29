@@ -7,6 +7,9 @@ Cliente de VPN para Windows com interface WebView2 e integração com uma conta 
 ## Recursos
 
 - Login Proton e lista de servidores conforme o plano confirmado pela conta.
+- Modo convidado UrbanVPN para carregar e conectar aos servidores WireGuard acessíveis sem usar credenciais Proton.
+- No modo convidado, o ping é medido do computador ao endpoint TCP primário do servidor; cidades são estimativas de geolocalização do IP e aparecem conforme o cache é preenchido.
+- A UrbanVPN não envia uma métrica de carga verificável no catálogo; o campo `weight` não é exibido como porcentagem de uso.
 - Verificação de segurança (captcha) da Proton exibida dentro do GVPN em uma janela WebView2 própria, quando solicitada durante o login.
 - Conexão WireGuard via WireSock, com validação de conectividade do túnel e monitoramento de falhas.
 - Split tunneling por aplicativo.
@@ -36,7 +39,7 @@ Baixe `GVPN.exe` na página [Releases](../../releases/latest). O app é distribu
 
 ## Código-fonte
 
-O código atual está disponível diretamente nos arquivos deste repositório. Para baixar o pacote da versão 1.1.9, use [GVPN-1.1.9-SourceCode.zip](https://github.com/JuniorSantana93/GVPN/raw/refs/heads/main/releases/GVPN-1.1.9-SourceCode.zip).
+O código atual está disponível diretamente nos arquivos deste repositório. Para baixar o código-fonte da versão 2.0.0, use o arquivo [Source code (zip)](https://github.com/JuniorSantana93/GVPN/archive/refs/tags/v2.0.0.zip) gerado pelo GitHub a partir da tag da versão.
 
 ## Compilar
 
@@ -56,5 +59,5 @@ O workflow [`.github/workflows/check-proton-version.yml`](.github/workflows/chec
 
 ## Aviso de segurança e privacidade
 
-As credenciais são enviadas diretamente dos componentes do GVPN aos serviços da Proton para autenticação; a sessão salva é protegida pelo Windows DPAPI. O GVPN não opera um serviço próprio de VPN; a conexão é estabelecida com a infraestrutura da conta Proton. Revise o código e os avisos de terceiros antes de usar ou redistribuir.
+As credenciais Proton são enviadas diretamente aos serviços da Proton para autenticação; a sessão salva é protegida pelo Windows DPAPI. No modo convidado, o GVPN registra um identificador anônimo persistente em `%LOCALAPPDATA%\GVPN\device-anon-guid.txt` e mantém os tokens da UrbanVPN apenas em memória. Para estimar a cidade, consulta os IPs públicos dos endpoints UrbanVPN à [FreeIPAPI](https://app.freeipapi.com/docs/api-reference/get-ip-info); as cidades podem ser aproximadas e o resultado fica em cache em `%LOCALAPPDATA%\GVPN\urban-server-city-cache.json`. O perfil WireGuard temporário também fica nessa pasta e é apagado ao desconectar. O GVPN não opera um serviço próprio de VPN: cada modo usa a infraestrutura do respectivo provedor. Revise o código e os avisos de terceiros antes de usar ou redistribuir.
 

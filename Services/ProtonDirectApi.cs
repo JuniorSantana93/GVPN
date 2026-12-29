@@ -29,6 +29,8 @@ internal sealed class ProtonDirectApi : IDisposable
     };
     private readonly string _sessionPath;
     private readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
+    private ProtonSession? _pendingTwoFactorSession;
+    private string? _pendingTwoFactorUsername;
 
     public ProtonDirectApi(string sessionPath) => _sessionPath = sessionPath;
 
@@ -39,9 +41,21 @@ internal sealed class ProtonDirectApi : IDisposable
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
             return new(false, "INVALID_INPUT", "Informe usuário e senha da conta Proton.");
 
+        // Keep the short-lived SRP session in memory while the user enters 2FA.
+        // Repeating /auth/info and /auth here can replace or invalidate that session.
+        if (_pendingTwoFactorSession is not null &&
+            string.Equals(_pendingTwoFactorUsername, username, StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(twoFactorCode))
+                return new(false, "TWO_FACTOR_REQUIRED", "Digite o código de autenticação em duas etapas.");
+            return await CompleteTwoFactorAsync(_pendingTwoFactorSession, username, twoFactorCode, solveHumanVerification);
+        }
+        _pendingTwoFactorSession = null;
+        _pendingTwoFactorUsername = null;
+
         DeleteSession();
         AuthInfo? info = await SendWithCaptchaAsync<AuthInfo>(HttpMethod.Post, "/auth/info",
-            new { Username = username }, null, solveHumanVerification);
+            new { Username = username, Intent = "Proton" }, null, solveHumanVerification);
         if (info is null)
             return new(false, "API_ERROR", "A Proton não retornou uma resposta válida.");
         if (!IsSuccess(info.Code))
@@ -89,32 +103,58 @@ internal sealed class ProtonDirectApi : IDisposable
         CryptographicOperations.ZeroMemory(received);
         if (!valid) return new(false, "SRP_PROOF_INVALID", "A Proton não confirmou a prova de autenticação.");
 
-        bool hasVpnScope = session.Scopes?.Contains("vpn", StringComparer.Ordinal) == true;
-        bool hasTwoFactorScope = session.Scopes?.Contains("twofactor", StringComparer.Ordinal) == true;
-        if (!hasVpnScope && hasTwoFactorScope)
+        bool hasVpnScope = HasScope(session, "vpn");
+        bool needsTwoFactor = session.TwoFactor?.Enabled > 0 || HasScope(session, "twofactor");
+        if (needsTwoFactor)
         {
+            // TOTP is the only factor currently exposed by the GVPN login form.
+            // Proton uses bit 0 for TOTP and bit 1 for FIDO2 in the 2FA flags.
+            if (session.TwoFactor is { Enabled: > 0 } factor && (factor.Enabled & 1) == 0)
+                return new(false, "TWO_FACTOR_FIDO2_REQUIRED",
+                    "Esta conta exige uma chave de segurança FIDO2, ainda não suportada pelo login GVPN.");
+            _pendingTwoFactorSession = session;
+            _pendingTwoFactorUsername = username;
             if (string.IsNullOrWhiteSpace(twoFactorCode))
                 return new(false, "TWO_FACTOR_REQUIRED", "Digite o código de autenticação em duas etapas.");
-            var upgraded = await SendWithCaptchaAsync<TwoFactorResponse>(HttpMethod.Post, "/auth/2fa",
-                new { TwoFactorCode = twoFactorCode.Trim() }, session, solveHumanVerification);
-            if (upgraded is null)
-                return new(false, "API_ERROR", "A Proton não retornou uma resposta válida.");
-            if (!IsSuccess(upgraded.Code))
-            {
-                if (upgraded.Code == 9001)
-                    return HumanVerificationFailure(upgraded.Details, upgraded.Error);
-                return ApiFailure(upgraded.Code, upgraded.Error);
-            }
-            session.Scopes = upgraded.Scopes;
-            hasVpnScope = session.Scopes?.Contains("vpn", StringComparer.Ordinal) == true;
+            return await CompleteTwoFactorAsync(session, username, twoFactorCode, solveHumanVerification);
         }
         if (!hasVpnScope || string.IsNullOrWhiteSpace(session.AccessToken) ||
-            string.IsNullOrWhiteSpace(session.UID) || session.ExpiresIn <= 0)
+            string.IsNullOrWhiteSpace(session.UID))
             return new(false, "AUTH_PROTOCOL_ERROR", "A Proton não concedeu acesso VPN a esta sessão.");
 
         await SaveSessionAsync(session, username);
         return new(true);
     }
+
+    private async Task<ProtonResult> CompleteTwoFactorAsync(ProtonSession session, string username,
+        string twoFactorCode, Func<string, string?>? solveHumanVerification)
+    {
+        TwoFactorResponse? upgraded = await SendWithCaptchaAsync<TwoFactorResponse>(HttpMethod.Post, "/auth/2fa",
+            new { TwoFactorCode = twoFactorCode.Trim() }, session, solveHumanVerification);
+        if (upgraded is null)
+            return new(false, "API_ERROR", "A Proton não retornou uma resposta válida.");
+        if (!IsSuccess(upgraded.Code))
+        {
+            if (upgraded.Code == 9001)
+                return HumanVerificationFailure(upgraded.Details, upgraded.Error);
+            return ApiFailure(upgraded.Code, upgraded.Error);
+        }
+
+        if (!string.IsNullOrWhiteSpace(upgraded.Scope)) session.Scope = upgraded.Scope;
+        if (upgraded.Scopes is { Count: > 0 }) session.Scopes = upgraded.Scopes;
+        if (string.IsNullOrWhiteSpace(session.AccessToken) || string.IsNullOrWhiteSpace(session.UID))
+            return new(false, "AUTH_PROTOCOL_ERROR", "A Proton não concedeu acesso à sessão após a verificação.");
+
+        _pendingTwoFactorSession = null;
+        _pendingTwoFactorUsername = null;
+        await SaveSessionAsync(session, username);
+        return new(true);
+    }
+
+    private static bool HasScope(ProtonSession session, string scope) =>
+        session.Scopes?.Contains(scope, StringComparer.OrdinalIgnoreCase) == true ||
+        (session.Scope?.Split([' ', ',', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains(scope, StringComparer.OrdinalIgnoreCase) == true);
 
     public async Task<(bool Success, string Message, bool IsFree, List<ProtonServer> Servers)> LoadServersAsync(
         string username, Func<IReadOnlyList<ProtonServer>, Task>? onProgress = null)
@@ -338,6 +378,8 @@ internal sealed class ProtonDirectApi : IDisposable
 
     public void DeleteSession()
     {
+        _pendingTwoFactorSession = null;
+        _pendingTwoFactorUsername = null;
         if (File.Exists(_sessionPath)) File.Delete(_sessionPath);
     }
 
@@ -395,7 +437,9 @@ internal sealed class ProtonDirectApi : IDisposable
             Session = session,
             Username = username,
             SavedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(session.ExpiresIn)
+            // The Proton Windows auth response does not always include ExpiresIn.
+            // Use a conservative refresh window when it is omitted.
+            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(session.ExpiresIn > 0 ? session.ExpiresIn : 1800)
         };
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(saved);
         byte[] protectedBytes = ProtectedData.Protect(json, null, DataProtectionScope.CurrentUser);
@@ -507,8 +551,16 @@ internal sealed class ProtonDirectApi : IDisposable
         public string UID { get; set; } = "";
         public string ServerProof { get; set; } = "";
         public int ExpiresIn { get; set; }
+        public string? Scope { get; set; }
         public List<string>? Scopes { get; set; }
+        [JsonPropertyName("2FA")] public TwoFactorInfo? TwoFactor { get; set; }
         public ErrorDetails? Details { get; set; }
+    }
+
+    private sealed class TwoFactorInfo
+    {
+        public int Enabled { get; set; }
+        public int TOTP { get; set; }
     }
 
     private sealed class ErrorDetails
@@ -521,6 +573,7 @@ internal sealed class ProtonDirectApi : IDisposable
     {
         public int Code { get; set; }
         public string? Error { get; set; }
+        public string? Scope { get; set; }
         public List<string>? Scopes { get; set; }
         public ErrorDetails? Details { get; set; }
     }
