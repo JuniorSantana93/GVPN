@@ -10,6 +10,13 @@ namespace GVPN.Services
     {
         public string EntryIP { get; init; } = "";
         public IReadOnlyList<string> EntryIPs { get; init; } = Array.Empty<string>();
+        public bool LoadKnown { get; init; } = true;
+        public string Provider { get; init; } = "PROTON";
+        public string WireGuardIp { get; init; } = "";
+        public int WireGuardPort { get; init; }
+        public string UrbanHost { get; init; } = "";
+        public int UrbanPort { get; init; }
+        public string UrbanSignature { get; init; } = "";
         public string PingDisplay => PingMs is > 0 ? $"{PingMs} ms" : "—";
         public string RegionDisplay
         {
