@@ -64,10 +64,12 @@ jobs:
                   exit 0
                 }
               }
-              git tag $tag
-              if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a tag $tag." }
-              git push origin $tag
-              if ($LASTEXITCODE -ne 0) { throw "Não foi possível publicar a tag $tag." }
+              if (-not $existing) {
+                git tag $tag
+                if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a tag $tag." }
+                git push origin $tag
+                if ($LASTEXITCODE -ne 0) { throw "Não foi possível publicar a tag $tag." }
+              }
             }
           }
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag da release inválida: '$tag'." }
