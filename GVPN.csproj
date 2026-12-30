@@ -20,13 +20,6 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="test-auth-v4\**\*.cs" />
-    <Page Remove="test-auth-v4\**\*.xaml" />
-    <EmbeddedResource Remove="test-auth-v4\**\*" />
-    <Resource Remove="test-auth-v4\**\*" />
-    <None Remove="test-auth-v4\**\*" />
-  </ItemGroup>
-  <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
   </ItemGroup>
@@ -44,5 +37,4 @@
     </ItemGroup>
   </Target>
 </Project>
-
 

@@ -7,9 +7,10 @@ Cliente de VPN para Windows com interface WebView2 e integração com uma conta 
 ## Recursos
 
 - Login Proton e lista de servidores conforme o plano confirmado pela conta.
-- Modo convidado UrbanVPN para carregar e conectar aos servidores WireGuard acessíveis sem usar credenciais Proton.
+- Modo convidado para carregar e conectar aos servidores WireGuard disponíveis sem usar credenciais Proton.
 - No modo convidado, o ping é medido do computador ao endpoint TCP primário do servidor; cidades são estimativas de geolocalização do IP e aparecem conforme o cache é preenchido.
-- A carga não é exibida na lista UrbanVPN Convidado porque o catálogo não fornece uma métrica verificável; o campo `weight` não é tratado como porcentagem de uso.
+- Na lista Proton, a carga usa o percentual informado pela API: verde de 1% a 75%, amarelo de 76% a 90% e vermelho de 91% a 100% (sobrecarga alta). Se a API não enviar um valor válido, o GVPN mostra “N/D” em vez de assumir 0%.
+- A lista de convidados não exibe carga porque o catálogo não oferece uma métrica verificável; o campo weight não é tratado como porcentagem de uso.
 - Verificação de segurança (captcha) da Proton exibida dentro do GVPN em uma janela WebView2 própria, quando solicitada durante o login.
 - Conexão WireGuard via WireSock, com validação de conectividade do túnel e monitoramento de falhas.
 - Split tunneling por aplicativo.
@@ -59,5 +60,4 @@ O workflow [`.github/workflows/check-proton-version.yml`](.github/workflows/chec
 
 ## Aviso de segurança e privacidade
 
-As credenciais Proton são enviadas diretamente aos serviços da Proton para autenticação; a sessão salva é protegida pelo Windows DPAPI. No modo convidado, o GVPN registra um identificador anônimo persistente em `%LOCALAPPDATA%\GVPN\device-anon-guid.txt` e mantém os tokens da UrbanVPN apenas em memória. Para estimar a cidade, consulta os IPs públicos dos endpoints UrbanVPN à [FreeIPAPI](https://app.freeipapi.com/docs/api-reference/get-ip-info); as cidades podem ser aproximadas e o resultado fica em cache em `%LOCALAPPDATA%\GVPN\urban-server-city-cache.json`. O perfil WireGuard temporário também fica nessa pasta e é apagado ao desconectar. O GVPN não opera um serviço próprio de VPN: cada modo usa a infraestrutura do respectivo provedor. Revise o código e os avisos de terceiros antes de usar ou redistribuir.
-
+As credenciais Proton são enviadas diretamente aos serviços da Proton para autenticação; a sessão salva é protegida pelo Windows DPAPI. No modo convidado, o GVPN registra um identificador anônimo persistente em `%LOCALAPPDATA%\GVPN\device-anon-guid.txt` e mantém os tokens temporários do serviço convidado apenas em memória. Para estimar a cidade, consulta os IPs públicos dos servidores convidados à [FreeIPAPI](https://app.freeipapi.com/docs/api-reference/get-ip-info); as cidades podem ser aproximadas e o resultado fica em cache em `%LOCALAPPDATA%\GVPN\guest-server-city-cache.json`. O perfil WireGuard temporário também fica nessa pasta e é apagado ao desconectar. O GVPN não opera um serviço próprio de VPN: cada modo usa a infraestrutura do respectivo provedor. Revise o código e os avisos de terceiros antes de usar ou redistribuir.

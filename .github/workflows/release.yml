@@ -6,7 +6,6 @@ on:
       - main
     tags:
       - 'v*'
-  workflow_dispatch:
   workflow_call:
     inputs:
       ref:
@@ -35,7 +34,6 @@ jobs:
         env:
           TAG_INPUT: ${{ inputs.tag_name }}
           TARGET_REF: ${{ github.ref }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           $tag = $env:TAG_INPUT
           if ([string]::IsNullOrWhiteSpace($tag)) {
@@ -51,25 +49,14 @@ jobs:
               $lookupExit = $LASTEXITCODE
               if ($lookupExit -ne 0) { throw 'Não foi possível verificar se a tag da release já existe.' }
               if ($existing) {
-                if ($env:COMMIT_MESSAGE -ceq "release: republish $tag") {
-                  git tag --force $tag
-                  if ($LASTEXITCODE -ne 0) { throw "Não foi possível atualizar a tag local $tag." }
-                  git push --force origin $tag
-                  if ($LASTEXITCODE -ne 0) { throw "Não foi possível atualizar a tag remota $tag." }
-                  Write-Host "Tag $tag atualizada para este commit; a release será republicada."
-                }
-                else {
-                  'release=false' >> $env:GITHUB_OUTPUT
-                  Write-Host "A release $tag já existe; nenhuma publicação duplicada será criada."
-                  exit 0
-                }
+                'release=false' >> $env:GITHUB_OUTPUT
+                Write-Host "A release $tag já existe; nenhuma publicação duplicada será criada."
+                exit 0
               }
-              if (-not $existing) {
-                git tag $tag
-                if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a tag $tag." }
-                git push origin $tag
-                if ($LASTEXITCODE -ne 0) { throw "Não foi possível publicar a tag $tag." }
-              }
+              git tag $tag
+              if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a tag $tag." }
+              git push origin $tag
+              if ($LASTEXITCODE -ne 0) { throw "Não foi possível publicar a tag $tag." }
             }
           }
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag da release inválida: '$tag'." }

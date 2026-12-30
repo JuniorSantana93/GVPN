@@ -195,8 +195,9 @@ internal sealed class ProtonDirectApi : IDisposable
                 .Select(group => group.First()).Take(3).ToList();
             if (peers.Count == 0) continue;
             servers.Add(new ProtonServer(server.Name ?? "", server.ExitCountry ?? "", server.City ?? "",
-                server.Tier == 0 ? "Free" : "Plus", server.Load, server.Score, null)
+                server.Tier == 0 ? "Free" : "Plus", server.Load ?? 0, server.Score, null)
             {
+                LoadKnown = server.Load is >= 0 and <= 100,
                 EntryIP = peers[0].EntryIP,
                 EntryIPs = peers.Select(peer => peer.EntryIP).ToList()
             });
@@ -593,7 +594,7 @@ internal sealed class ProtonDirectApi : IDisposable
         public string? ExitCountry { get; set; }
         public string? City { get; set; }
         public int Tier { get; set; }
-        public int Load { get; set; }
+        public int? Load { get; set; }
         public double Score { get; set; }
         public int Status { get; set; }
         public List<PhysicalServer>? Servers { get; set; }
@@ -601,4 +602,3 @@ internal sealed class ProtonDirectApi : IDisposable
     private sealed class PhysicalServer { public string EntryIP { get; set; } = ""; public string X25519PublicKey { get; set; } = ""; public int Status { get; set; } public string? ServicesDownReason { get; set; } }
     private sealed class VpnCertificateResponse { public int Code { get; set; } public string? Error { get; set; } }
 }
-

@@ -2,12 +2,14 @@
 
 ## 2.0.0 — 29 de dezembro de 2026
 
-- Nas listas Proton e UrbanVPN Convidado, países e servidores agora aparecem em português brasileiro.
+- Nas listas Proton e Convidado, países e servidores agora aparecem em português brasileiro.
 - O filtro das duas listas passa a se chamar “Filtrar por país” e mostra os países em português brasileiro.
 - Cada servidor exibe a bandeira correspondente ao código de país do catálogo.
-- A coluna de carga foi removida da lista UrbanVPN Convidado, pois o catálogo não oferece uma métrica verificável.
 - A ordenação por região foi removida; continuam disponíveis ordem alfabética e menor ping.
 - A animação de atualização permanece ativa enquanto catálogo e pings terminam de carregar.
+- Adiciona a opção de conexão automática ao iniciar, usando o último servidor selecionado e mantendo preferências separadas para Proton e Convidado.
+- Alinha os valores de ping ao cabeçalho da coluna nas listas Proton e Convidado.
+- Após desconectar no modo Convidado, mantém a interface no estado de VPN desconectada mesmo quando a API não confirma a remoção do peer.
 - Corrige o fluxo de login Proton para enviar a intenção de autenticação, interpretar o escopo e preservar a sessão temporária durante o código 2FA.
 - [Ver diferenças desde a versão 1.1.9](https://github.com/JuniorSantana93/GVPN/compare/v1.1.9...v2.0.0).
 
@@ -37,4 +39,3 @@
 - [Ver diferenças desde a versão 1.1.7](https://github.com/JuniorSantana93/GVPN/compare/v1.1.7...v1.1.8).
 
 O GVPN é um projeto comunitário independente e não é afiliado à Proton AG. Mudanças nos serviços Proton podem exigir ajustes futuros na integração.
-

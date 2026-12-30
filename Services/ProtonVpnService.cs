@@ -10,22 +10,13 @@ namespace GVPN.Services
     {
         public string EntryIP { get; init; } = "";
         public IReadOnlyList<string> EntryIPs { get; init; } = Array.Empty<string>();
-        public bool LoadKnown { get; init; } = true;
+        public bool LoadKnown { get; init; }
         public string Provider { get; init; } = "PROTON";
         public string WireGuardIp { get; init; } = "";
         public int WireGuardPort { get; init; }
-        public string UrbanHost { get; init; } = "";
-        public int UrbanPort { get; init; }
-        public string UrbanSignature { get; init; } = "";
+        public int GuestPort { get; init; }
+        public string GuestSignature { get; init; } = "";
         public string PingDisplay => PingMs is > 0 ? $"{PingMs} ms" : "—";
-        public string RegionDisplay
-        {
-            get
-            {
-                try { return $"{City}, {new System.Globalization.RegionInfo(Country).DisplayName}"; }
-                catch (ArgumentException) { return $"{City}, {Country}"; }
-            }
-        }
     }
 
     public sealed record ProtonResult(bool Success, string? Code = null, string? Error = null, string? CaptchaUrl = null)
@@ -64,7 +55,6 @@ namespace GVPN.Services
         }
 
         public string ProfileFile => _profileFile;
-        public bool HasSession => File.Exists(_sessionFile);
 
         public async Task<string?> GetStoredUsernameAsync()
         {
@@ -153,4 +143,3 @@ namespace GVPN.Services
         public bool Exists => File.Exists(_path);
     }
 }
-

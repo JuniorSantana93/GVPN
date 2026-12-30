@@ -15,11 +15,9 @@ using Org.BouncyCastle.Security;
 namespace GVPN.Services;
 
 /// <summary>
-/// UrbanVPN's Windows app uses an anonymous registration, an access token,
-/// a locations catalog, and a WireGuard peer registration. This service keeps
-/// that flow isolated from Proton authentication.
+/// Guest mode uses anonymous registration, a locations catalog, and a WireGuard peer registration, isolated from Proton authentication.
 /// </summary>
-public sealed class UrbanVpnGuestService : IDisposable
+public sealed class GuestVpnService : IDisposable
 {
     private const string ClientAppName = "URBAN_VPN_WINDOWS_APPLICATION";
     private const string ApiRoot = "https://api-pro.urban-vpn.com";
@@ -38,12 +36,12 @@ public sealed class UrbanVpnGuestService : IDisposable
     private string? _peerIp;
     private int _peerPort;
 
-    public UrbanVpnGuestService()
+    public GuestVpnService()
     {
         _stateDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GVPN");
         Directory.CreateDirectory(_stateDirectory);
-        _profilePath = Path.Combine(_stateDirectory, "UrbanGuest_Tunnel.conf");
-        _cityCachePath = Path.Combine(_stateDirectory, "urban-server-city-cache.json");
+        _profilePath = Path.Combine(_stateDirectory, "Guest_Tunnel.conf");
+        _cityCachePath = Path.Combine(_stateDirectory, "guest-server-city-cache.json");
         LoadCityCache();
     }
 
@@ -59,16 +57,16 @@ public sealed class UrbanVpnGuestService : IDisposable
             _accessToken = await GetAccessTokenAsync(_anonymousToken);
             var servers = await LoadServersAsync(_accessToken, onProgress);
             if (servers.Count == 0)
-                return (false, "A UrbanVPN não retornou servidores WireGuard acessíveis para o modo convidado.", true, []);
-            return (true, $"{servers.Count} servidores WireGuard da UrbanVPN carregados no modo convidado.", true, servers);
+                return (false, "O serviço de convidados não retornou servidores WireGuard acessíveis.", true, []);
+            return (true, $"{servers.Count} servidores WireGuard carregados no modo convidado.", true, servers);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
         {
             _anonymousToken = null;
             _accessToken = null;
             return (false, ex is TaskCanceledException
-                ? "A conexão com a UrbanVPN expirou. Tente novamente."
-                : $"Não foi possível iniciar o modo convidado da UrbanVPN: {ex.Message}", true, []);
+                ? "A conexão do modo convidado expirou. Tente novamente."
+                : $"Não foi possível iniciar o modo convidado: {ex.Message}", true, []);
         }
     }
 
@@ -76,31 +74,31 @@ public sealed class UrbanVpnGuestService : IDisposable
         Func<IReadOnlyList<ProtonServer>, Task>? onProgress = null)
     {
         if (string.IsNullOrWhiteSpace(_accessToken))
-            return (false, "A sessão convidado da UrbanVPN expirou. Entre novamente como convidado.", true, []);
+            return (false, "A sessão convidado expirou. Entre novamente como convidado.", true, []);
         try
         {
             List<ProtonServer> servers = await LoadServersAsync(_accessToken, onProgress);
-            if (servers.Count == 0) return (false, "A UrbanVPN não retornou servidores WireGuard acessíveis.", true, []);
-            return (true, $"{servers.Count} servidores WireGuard da UrbanVPN atualizados.", true, servers);
+            if (servers.Count == 0) return (false, "O serviço de convidados não retornou servidores WireGuard acessíveis.", true, []);
+            return (true, $"{servers.Count} servidores WireGuard atualizados.", true, servers);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
         {
             return (false, ex is TaskCanceledException
-                ? "A atualização dos servidores UrbanVPN expirou."
-                : $"Não foi possível atualizar os servidores UrbanVPN: {ex.Message}", true, []);
+                ? "A atualização dos servidores convidados expirou."
+                : $"Não foi possível atualizar os servidores convidados: {ex.Message}", true, []);
         }
     }
 
     public async Task<(bool Success, string Message, List<string> ProfilePaths)> GenerateProfileAsync(ProtonServer server)
     {
-        if (server.Provider != "URBAN_GUEST" || string.IsNullOrWhiteSpace(server.WireGuardIp) || server.WireGuardPort is < 1 or > 65535)
-            return (false, "Este servidor não contém um endpoint WireGuard da UrbanVPN válido.", []);
+        if (server.Provider != "GUEST" || string.IsNullOrWhiteSpace(server.WireGuardIp) || server.WireGuardPort is < 1 or > 65535)
+            return (false, "Este servidor não contém um endpoint WireGuard convidado válido.", []);
         if (string.IsNullOrWhiteSpace(_accessToken) || string.IsNullOrWhiteSpace(_anonymousToken))
-            return (false, "A sessão convidado da UrbanVPN expirou. Entre novamente como convidado.", []);
+            return (false, "A sessão convidado expirou. Entre novamente como convidado.", []);
 
         try
         {
-            string proxyToken = await GetProxyTokenAsync(server.UrbanSignature);
+            string proxyToken = await GetProxyTokenAsync(server.GuestSignature);
             var privateKey = new X25519PrivateKeyParameters(new SecureRandom());
             string publicKey = Convert.ToBase64String(privateKey.GeneratePublicKey().GetEncoded());
             string privateKeyText = Convert.ToBase64String(privateKey.GetEncoded());
@@ -120,19 +118,19 @@ public sealed class UrbanVpnGuestService : IDisposable
             if (string.IsNullOrWhiteSpace(config) && response.RootElement.TryGetProperty("data", out var data))
                 config = ReadString(data, "clientConfig");
             if (string.IsNullOrWhiteSpace(config))
-                return (false, "A UrbanVPN registrou o peer, mas não retornou a configuração WireGuard esperada.", []);
+                return (false, "O serviço convidado registrou o peer, mas não retornou a configuração WireGuard esperada.", []);
 
             config = PutPrivateKey(config, privateKeyText);
             ValidateWireGuardConfig(config);
             string temporary = _profilePath + ".tmp";
             await File.WriteAllTextAsync(temporary, config, new UTF8Encoding(false));
             File.Move(temporary, _profilePath, overwrite: true);
-            return (true, "Perfil WireGuard convidado preparado pela UrbanVPN.", [_profilePath]);
+            return (true, "Perfil WireGuard convidado preparado.", [_profilePath]);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException or IOException)
         {
             return (false, ex is TaskCanceledException
-                ? "A UrbanVPN demorou para registrar o peer WireGuard."
+                ? "O registro do peer WireGuard excedeu o tempo limite."
                 : $"Não foi possível preparar o perfil WireGuard convidado: {ex.Message}", []);
         }
     }
@@ -146,9 +144,9 @@ public sealed class UrbanVpnGuestService : IDisposable
                 new { clientPublicKey = _clientPublicKey, wg = new { ip = _peerIp, port = _peerPort } }, _peerToken);
             return null;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException or IOException)
         {
-            return $"O túnel local foi encerrado, mas a UrbanVPN não confirmou a remoção do peer: {ex.Message}";
+            return $"O túnel local foi encerrado, mas a remoção do peer não foi confirmada: {ex.Message}";
         }
         finally
         {
@@ -181,14 +179,14 @@ public sealed class UrbanVpnGuestService : IDisposable
         using JsonDocument response = await SendJsonAsync(HttpMethod.Post,
             ApiRoot + $"/rest/v1/registrations/clientApps/{ClientAppName}/users/anonymous",
             new { clientApp = new { name = ClientAppName }, externalId }, null);
-        return RequireValue(response.RootElement, "O registro anônimo da UrbanVPN");
+        return RequireValue(response.RootElement, "O registro anônimo do modo convidado");
     }
 
     private async Task<string> GetAccessTokenAsync(string anonymousToken)
     {
         using JsonDocument response = await SendJsonAsync(HttpMethod.Post, ApiRoot + "/rest/v1/security/tokens/accs",
             new { type = "accs", clientApp = new { name = ClientAppName } }, anonymousToken);
-        return RequireValue(response.RootElement, "O token de acesso da UrbanVPN");
+        return RequireValue(response.RootElement, "O token de acesso do modo convidado");
     }
 
     private async Task<string> GetProxyTokenAsync(string signature)
@@ -197,7 +195,7 @@ public sealed class UrbanVpnGuestService : IDisposable
             throw new InvalidDataException("A assinatura do servidor ou a sessão de acesso está ausente.");
         using JsonDocument response = await SendJsonAsync(HttpMethod.Post, ApiRoot + "/rest/v1/security/tokens/accs-proxy",
             new { type = "accs-proxy", clientApp = new { name = ClientAppName }, signature }, _accessToken);
-        return RequireValue(response.RootElement, "O token proxy da UrbanVPN");
+        return RequireValue(response.RootElement, "O token intermediário do modo convidado");
     }
 
     private async Task<List<ProtonServer>> LoadServersAsync(string accessToken,
@@ -237,7 +235,6 @@ public sealed class UrbanVpnGuestService : IDisposable
                 string wgIp = ReadString(wg, "ip");
                 int wgPort = ReadInt(wg, "port");
                 string primaryIp = ReadString(primary, "ip");
-                string primaryHost = ReadString(primary, "host");
                 int primaryPort = ReadInt(primary, "port");
                 if (!IPAddress.TryParse(wgIp, out _) || wgPort is < 1 or > 65535 ||
                     !IPAddress.TryParse(primaryIp, out _) || primaryPort is < 1 or > 65535) continue;
@@ -245,14 +242,13 @@ public sealed class UrbanVpnGuestService : IDisposable
                 servers.Add(new ProtonServer(FormatServerName(rawName, countryName), countryCode, city, "Free", 0, 0, null)
                 {
                     LoadKnown = false,
-                    Provider = "URBAN_GUEST",
+                    Provider = "GUEST",
                     EntryIP = primaryIp,
                     EntryIPs = [primaryIp],
                     WireGuardIp = wgIp,
                     WireGuardPort = wgPort,
-                    UrbanHost = primaryHost,
-                    UrbanPort = primaryPort,
-                    UrbanSignature = signature
+                    GuestPort = primaryPort,
+                    GuestSignature = signature
                 });
             }
         }
@@ -267,7 +263,7 @@ public sealed class UrbanVpnGuestService : IDisposable
             await concurrency.WaitAsync();
             try
             {
-                int? ping = await ProbeServerLatencyAsync(server.EntryIP, server.UrbanPort);
+                int? ping = await ProbeServerLatencyAsync(server.EntryIP, server.GuestPort);
                 servers[index] = server with { PingMs = ping };
             }
             finally { concurrency.Release(); }
@@ -386,7 +382,7 @@ public sealed class UrbanVpnGuestService : IDisposable
     {
         if (onProgress is null) return;
         try { await onProgress(servers.ToList()); }
-        catch (Exception ex) { Debug.WriteLine($"Falha ao atualizar cidades UrbanVPN: {ex.Message}"); }
+        catch (Exception ex) { Debug.WriteLine($"Falha ao atualizar cidades dos servidores convidados: {ex.Message}"); }
     }
 
     private async Task<string?> LookupCityAsync(string ip, CancellationToken cancellationToken)
@@ -430,8 +426,8 @@ public sealed class UrbanVpnGuestService : IDisposable
         using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
         string content = await response.Content.ReadAsStringAsync();
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ao acessar a API UrbanVPN.");
-        if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("A UrbanVPN retornou uma resposta vazia.");
+            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ao acessar o serviço de convidados.");
+        if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("O serviço de convidados retornou uma resposta vazia.");
         return JsonDocument.Parse(content);
     }
 
@@ -489,5 +485,4 @@ public sealed class UrbanVpnGuestService : IDisposable
         _http.Dispose();
     }
 }
-
 

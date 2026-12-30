@@ -50,4 +50,3 @@ internal static class CountryNamesPtBr
         return number.Success ? $"{country} #{number.Groups[1].Value}" : country;
     }
 }
-
