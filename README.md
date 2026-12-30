@@ -9,7 +9,7 @@ Cliente de VPN para Windows com interface WebView2 e integração com uma conta 
 - Login Proton e lista de servidores conforme o plano confirmado pela conta.
 - Modo convidado UrbanVPN para carregar e conectar aos servidores WireGuard acessíveis sem usar credenciais Proton.
 - No modo convidado, o ping é medido do computador ao endpoint TCP primário do servidor; cidades são estimativas de geolocalização do IP e aparecem conforme o cache é preenchido.
-- A UrbanVPN não envia uma métrica de carga verificável no catálogo; o campo `weight` não é exibido como porcentagem de uso.
+- A carga não é exibida na lista UrbanVPN Convidado porque o catálogo não fornece uma métrica verificável; o campo `weight` não é tratado como porcentagem de uso.
 - Verificação de segurança (captcha) da Proton exibida dentro do GVPN em uma janela WebView2 própria, quando solicitada durante o login.
 - Conexão WireGuard via WireSock, com validação de conectividade do túnel e monitoramento de falhas.
 - Split tunneling por aplicativo.

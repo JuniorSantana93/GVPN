@@ -5,6 +5,7 @@
 - Nas listas Proton e UrbanVPN Convidado, países e servidores agora aparecem em português brasileiro.
 - O filtro das duas listas passa a se chamar “Filtrar por país” e mostra os países em português brasileiro.
 - Cada servidor exibe a bandeira correspondente ao código de país do catálogo.
+- A coluna de carga foi removida da lista UrbanVPN Convidado, pois o catálogo não oferece uma métrica verificável.
 - A ordenação por região foi removida; continuam disponíveis ordem alfabética e menor ping.
 - A animação de atualização permanece ativa enquanto catálogo e pings terminam de carregar.
 - Corrige o fluxo de login Proton para enviar a intenção de autenticação, interpretar o escopo e preservar a sessão temporária durante o código 2FA.
