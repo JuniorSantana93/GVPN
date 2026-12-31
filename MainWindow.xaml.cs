@@ -565,11 +565,11 @@ public partial class MainWindow : Window
             _loginError = "";
             ApplyStartMinimized();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             _username = "";
             _isGuestMode = false;
-            _loginError = $"Não foi possível iniciar o modo convidado: {ex.Message}";
+            _loginError = "Não foi possível iniciar o modo convidado. Verifique sua conexão com a internet e tente novamente.";
             _serverSummary = _loginError;
         }
         finally
@@ -602,10 +602,10 @@ public partial class MainWindow : Window
             if (!_tunnel.IsConnected || !_servers.Any(s => s.Name == _selectedServer))
                 _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _serverSummary = ex.Message;
-            await ShowToastAsync($"Falha ao atualizar servidores: {ex.Message}");
+            _serverSummary = "Não foi possível atualizar os servidores. Verifique sua conexão com a internet e tente novamente.";
+            await ShowToastAsync(_serverSummary);
         }
         finally
         {
@@ -646,7 +646,9 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                _connectionStatus = $"Falha ao trocar servidor: {ex.Message}";
+                _connectionStatus = _isGuestMode
+                    ? "Não foi possível trocar de servidor convidado. A conexão atual foi mantida; tente novamente."
+                    : $"Falha ao trocar servidor: {ex.Message}";
                 _serverSummary = "A conexão atual foi mantida; tente novamente.";
                 _busy = false;
                 await PushWebStateAsync();
@@ -682,7 +684,12 @@ public partial class MainWindow : Window
                 if (!string.IsNullOrWhiteSpace(releaseMessage))
                     Debug.WriteLine($"Desconexão local concluída; confirmação de remoção do peer convidado pendente: {releaseMessage}");
             }
-            catch (Exception ex) { _connectionStatus = $"Falha ao desconectar: {ex.Message}"; }
+            catch (Exception ex)
+            {
+                _connectionStatus = _isGuestMode
+                    ? "Não foi possível desconectar o servidor convidado. Tente novamente."
+                    : $"Falha ao desconectar: {ex.Message}";
+            }
             finally { _busy = false; await PushWebStateAsync(); }
             return;
         }
@@ -811,7 +818,14 @@ public partial class MainWindow : Window
             _connectionStatus = "VPN DESCONECTADA";
             _connectedServer = null;
         }
-        catch (Exception ex) { _connectionStatus = "FALHA NA CONEXÃO"; _serverSummary = ex.Message; _connectedServer = null; }
+        catch (Exception ex)
+        {
+            _connectionStatus = "FALHA NA CONEXÃO";
+            _serverSummary = _isGuestMode
+                ? "Não foi possível concluir a conexão com o servidor convidado. Verifique sua conexão e tente novamente."
+                : ex.Message;
+            _connectedServer = null;
+        }
         finally
         {
             if (!_tunnel.IsConnected)
@@ -936,9 +950,11 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _loginError = _tunnel.IsConnected
-                ? $"Não foi possível desconectar a VPN; a sessão continua ativa: {ex.Message}"
-                : $"Não foi possível limpar os dados da sessão: {ex.Message}";
+            _loginError = _isGuestMode
+                ? "Não foi possível encerrar a sessão convidado. Tente novamente."
+                : _tunnel.IsConnected
+                    ? $"Não foi possível desconectar a VPN; a sessão continua ativa: {ex.Message}"
+                    : $"Não foi possível limpar os dados da sessão: {ex.Message}";
         }
         finally
         {

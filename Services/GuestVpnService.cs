@@ -64,9 +64,7 @@ public sealed class GuestVpnService : IDisposable
         {
             _anonymousToken = null;
             _accessToken = null;
-            return (false, ex is TaskCanceledException
-                ? "A conexão do modo convidado expirou. Tente novamente."
-                : $"Não foi possível iniciar o modo convidado: {ex.Message}", true, []);
+            return (false, DescribeGuestError(ex, "iniciar o modo convidado", "A solicitação para iniciar o modo convidado demorou demais. Tente novamente."), true, []);
         }
     }
 
@@ -84,9 +82,7 @@ public sealed class GuestVpnService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException)
         {
-            return (false, ex is TaskCanceledException
-                ? "A atualização dos servidores convidados expirou."
-                : $"Não foi possível atualizar os servidores convidados: {ex.Message}", true, []);
+            return (false, DescribeGuestError(ex, "atualizar os servidores convidados", "A solicitação para atualizar os servidores convidados demorou demais."), true, []);
         }
     }
 
@@ -134,9 +130,7 @@ public sealed class GuestVpnService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException or IOException)
         {
-            return (false, ex is TaskCanceledException
-                ? "O registro do peer WireGuard excedeu o tempo limite."
-                : $"Não foi possível preparar o perfil WireGuard convidado: {ex.Message}", []);
+            return (false, DescribeGuestError(ex, "preparar o perfil WireGuard convidado", "A solicitação para preparar o perfil WireGuard convidado demorou demais."), []);
         }
     }
 
@@ -151,7 +145,7 @@ public sealed class GuestVpnService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidDataException or IOException)
         {
-            return $"O túnel local foi encerrado, mas a remoção do peer não foi confirmada: {ex.Message}";
+            return "O túnel local foi encerrado, mas não foi possível confirmar a remoção do peer convidado.";
         }
         finally
         {
@@ -488,17 +482,62 @@ public sealed class GuestVpnService : IDisposable
 
     private async Task<JsonDocument> SendJsonAsync(HttpMethod method, string url, object? body, string? bearerToken)
     {
-        using var request = new HttpRequestMessage(method, url);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("x-client-app", ClientAppName);
-        if (!string.IsNullOrWhiteSpace(bearerToken)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
-        if (body is not null) request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-        using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-        string content = await response.Content.ReadAsStringAsync();
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ao acessar o serviço de convidados.", null, response.StatusCode);
-        if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("O serviço de convidados retornou uma resposta vazia.");
-        return JsonDocument.Parse(content);
+        string? serializedBody = body is null ? null : JsonSerializer.Serialize(body);
+        const int maxAttempts = 3;
+        HttpRequestException? lastTransportError = null;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            using var request = new HttpRequestMessage(method, url);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Headers.TryAddWithoutValidation("x-client-app", ClientAppName);
+            if (!string.IsNullOrWhiteSpace(bearerToken))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            if (serializedBody is not null)
+                request.Content = new StringContent(serializedBody, Encoding.UTF8, "application/json");
+
+            try
+            {
+                using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                string content = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException($"HTTP {(int)response.StatusCode} ao acessar o serviço de convidados.", null, response.StatusCode);
+                if (string.IsNullOrWhiteSpace(content))
+                    throw new InvalidDataException("O serviço de convidados retornou uma resposta vazia.");
+                return JsonDocument.Parse(content);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is null && attempt < maxAttempts)
+            {
+                // After WireGuard stops, Windows may need a moment to restore the
+                // direct route. Retry only transport failures; HTTP responses such
+                // as 400/401 are handled by their specific recovery paths.
+                lastTransportError = ex;
+                await Task.Delay(TimeSpan.FromMilliseconds(attempt * 700));
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is null)
+            {
+                throw new HttpRequestException(
+                    $"Não foi possível alcançar o serviço de convidados após {maxAttempts} tentativas.",
+                    lastTransportError ?? ex);
+            }
+        }
+
+        throw new HttpRequestException("Não foi possível alcançar o serviço de convidados.", lastTransportError);
+    }
+
+    private static string DescribeGuestError(Exception exception, string action, string timeoutMessage)
+    {
+        if (exception is TaskCanceledException) return timeoutMessage;
+        if (exception is HttpRequestException { StatusCode: not null } responseError)
+            return $"O serviço de convidados respondeu com HTTP {(int)responseError.StatusCode.Value} ao {action}.";
+        if (exception is HttpRequestException)
+            return $"Não foi possível comunicar com o serviço de convidados ao {action}. Verifique sua conexão com a internet e tente novamente.";
+        if (exception is JsonException)
+            return $"O serviço de convidados retornou uma resposta inválida ao {action}.";
+        if (exception is IOException)
+            return $"Não foi possível acessar os arquivos necessários ao {action}.";
+        if (exception is InvalidDataException) return exception.Message;
+        return $"Ocorreu uma falha ao {action}. Tente novamente.";
     }
 
     private static string RequireValue(JsonElement root, string description)
