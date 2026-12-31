@@ -590,14 +590,23 @@ public partial class MainWindow : Window
             var result = _isGuestMode
                 ? await _guestVpn.RefreshServersAsync(PublishServerProgressAsync)
                 : await _proton.LoadServersAsync(_username, PublishServerProgressAsync);
-            if (!result.Success) { _serverSummary = result.Message; return; }
+            if (!result.Success)
+            {
+                _serverSummary = result.Message;
+                await ShowToastAsync(result.Message);
+                return;
+            }
             _servers = result.Servers;
             if (!_isGuestMode) _isFree = result.IsFree;
             _serverSummary = result.Message;
             if (!_tunnel.IsConnected || !_servers.Any(s => s.Name == _selectedServer))
                 _selectedServer = _servers.FirstOrDefault()?.Name ?? "";
         }
-        catch (Exception ex) { _serverSummary = ex.Message; }
+        catch (Exception ex)
+        {
+            _serverSummary = ex.Message;
+            await ShowToastAsync($"Falha ao atualizar servidores: {ex.Message}");
+        }
         finally
         {
             _refreshingServers = false;
@@ -1558,6 +1567,13 @@ public partial class MainWindow : Window
         if (AppWebView?.CoreWebView2 == null) return;
         AppWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "state", state = BuildWebState() }));
         await Task.CompletedTask;
+    }
+
+    private Task ShowToastAsync(string message)
+    {
+        if (AppWebView?.CoreWebView2 is { } webView)
+            webView.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "toast", message }));
+        return Task.CompletedTask;
     }
 
     private object BuildWebState()

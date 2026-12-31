@@ -73,11 +73,12 @@ public sealed class GuestVpnService : IDisposable
     public async Task<(bool Success, string Message, bool IsFree, List<ProtonServer> Servers)> RefreshServersAsync(
         Func<IReadOnlyList<ProtonServer>, Task>? onProgress = null)
     {
-        if (string.IsNullOrWhiteSpace(_accessToken))
+        if (string.IsNullOrWhiteSpace(_anonymousToken))
             return (false, "A sessão convidado expirou. Entre novamente como convidado.", true, []);
         try
         {
-            List<ProtonServer> servers = await LoadServersAsync(_accessToken, onProgress);
+            await RenewAccessTokenAsync();
+            List<ProtonServer> servers = await LoadServersAsync(_accessToken!, onProgress);
             if (servers.Count == 0) return (false, "O serviço de convidados não retornou servidores WireGuard acessíveis.", true, []);
             return (true, $"{servers.Count} servidores WireGuard atualizados.", true, servers);
         }
@@ -93,11 +94,12 @@ public sealed class GuestVpnService : IDisposable
     {
         if (server.Provider != "GUEST" || string.IsNullOrWhiteSpace(server.WireGuardIp) || server.WireGuardPort is < 1 or > 65535)
             return (false, "Este servidor não contém um endpoint WireGuard convidado válido.", []);
-        if (string.IsNullOrWhiteSpace(_accessToken) || string.IsNullOrWhiteSpace(_anonymousToken))
+        if (string.IsNullOrWhiteSpace(_anonymousToken))
             return (false, "A sessão convidado expirou. Entre novamente como convidado.", []);
 
         try
         {
+            await RenewAccessTokenAsync();
             string proxyToken = await GetProxyTokenAsync(server.GuestSignature);
             var privateKey = new X25519PrivateKeyParameters(new SecureRandom());
             string publicKey = Convert.ToBase64String(privateKey.GeneratePublicKey().GetEncoded());
@@ -187,6 +189,22 @@ public sealed class GuestVpnService : IDisposable
         using JsonDocument response = await SendJsonAsync(HttpMethod.Post, ApiRoot + "/rest/v1/security/tokens/accs",
             new { type = "accs", clientApp = new { name = ClientAppName } }, anonymousToken);
         return RequireValue(response.RootElement, "O token de acesso do modo convidado");
+    }
+
+    private async Task RenewAccessTokenAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_anonymousToken))
+            throw new InvalidDataException("A sessão anônima do modo convidado expirou. Entre novamente como convidado.");
+
+        try
+        {
+            _accessToken = await GetAccessTokenAsync(_anonymousToken);
+        }
+        catch (HttpRequestException ex) when (ex.Message.Contains("HTTP 401", StringComparison.OrdinalIgnoreCase))
+        {
+            _anonymousToken = await RegisterAnonymousAsync();
+            _accessToken = await GetAccessTokenAsync(_anonymousToken);
+        }
     }
 
     private async Task<string> GetProxyTokenAsync(string signature)
