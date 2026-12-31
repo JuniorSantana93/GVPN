@@ -11,6 +11,7 @@
 - Alinha os valores de ping ao cabeçalho da coluna nas listas Proton e Convidado.
 - Após desconectar no modo Convidado, mantém a interface no estado de VPN desconectada mesmo quando a API não confirma a remoção do peer.
 - Renova os tokens anônimos do modo Convidado ao trocar de servidor ou atualizar a lista, evitando falhas HTTP 401; erros de atualização agora são informados na interface.
+- No cartão de VPN conectada, exibe somente o nome principal do servidor e o número, sem acrescentar a cidade.
 - Corrige o fluxo de login Proton para enviar a intenção de autenticação, interpretar o escopo e preservar a sessão temporária durante o código 2FA.
 - [Ver diferenças desde a versão 1.1.9](https://github.com/JuniorSantana93/GVPN/compare/v1.1.9...v2.0.0).
 
