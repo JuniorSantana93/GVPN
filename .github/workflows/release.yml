@@ -34,8 +34,14 @@ jobs:
         env:
           TAG_INPUT: ${{ inputs.tag_name }}
           TARGET_REF: ${{ github.ref }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           $tag = $env:TAG_INPUT
+          $commitMessage = $env:COMMIT_MESSAGE
+          if ([string]::IsNullOrWhiteSpace($commitMessage)) {
+            $commitMessage = git log -1 --format=%s
+            if ($LASTEXITCODE -ne 0) { throw 'Não foi possível identificar a mensagem do commit da release.' }
+          }
           if ([string]::IsNullOrWhiteSpace($tag)) {
             if ($env:TARGET_REF -like 'refs/tags/*') {
               $tag = $env:TARGET_REF.Substring('refs/tags/'.Length)
@@ -49,14 +55,25 @@ jobs:
               $lookupExit = $LASTEXITCODE
               if ($lookupExit -ne 0) { throw 'Não foi possível verificar se a tag da release já existe.' }
               if ($existing) {
-                'release=false' >> $env:GITHUB_OUTPUT
-                Write-Host "A release $tag já existe; nenhuma publicação duplicada será criada."
-                exit 0
+                if ($commitMessage -ceq "release: republish $tag") {
+                  git tag --force $tag
+                  if ($LASTEXITCODE -ne 0) { throw "Não foi possível atualizar a tag local $tag." }
+                  git push --force origin $tag
+                  if ($LASTEXITCODE -ne 0) { throw "Não foi possível atualizar a tag remota $tag." }
+                  Write-Host "Tag $tag atualizada para este commit; a release será republicada."
+                }
+                else {
+                  'release=false' >> $env:GITHUB_OUTPUT
+                  Write-Host "A release $tag já existe; nenhuma publicação duplicada será criada."
+                  exit 0
+                }
               }
-              git tag $tag
-              if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a tag $tag." }
-              git push origin $tag
-              if ($LASTEXITCODE -ne 0) { throw "Não foi possível publicar a tag $tag." }
+              else {
+                git tag $tag
+                if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar a tag $tag." }
+                git push origin $tag
+                if ($LASTEXITCODE -ne 0) { throw "Não foi possível publicar a tag $tag." }
+              }
             }
           }
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag da release inválida: '$tag'." }
