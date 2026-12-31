@@ -100,6 +100,9 @@ public sealed class GuestVpnService : IDisposable
         try
         {
             await RenewAccessTokenAsync();
+            // Server signatures are time-sensitive. A server selected from a list that
+            // has been open for a long time must use the signature from a fresh catalog.
+            server = await RefreshServerCredentialsAsync(server);
             string proxyToken = await GetProxyTokenAsync(server.GuestSignature);
             var privateKey = new X25519PrivateKeyParameters(new SecureRandom());
             string publicKey = Convert.ToBase64String(privateKey.GeneratePublicKey().GetEncoded());
@@ -200,11 +203,60 @@ public sealed class GuestVpnService : IDisposable
         {
             _accessToken = await GetAccessTokenAsync(_anonymousToken);
         }
-        catch (HttpRequestException ex) when (ex.Message.Contains("HTTP 401", StringComparison.OrdinalIgnoreCase))
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
         {
+            // Anonymous registrations can expire with either 400 or 401 depending on
+            // which guest API node handles the request. Re-register once and refresh
+            // the access token before attempting the operation again.
             _anonymousToken = await RegisterAnonymousAsync();
             _accessToken = await GetAccessTokenAsync(_anonymousToken);
         }
+    }
+
+    private async Task<ProtonServer> RefreshServerCredentialsAsync(ProtonServer selected)
+    {
+        using JsonDocument response = await SendJsonAsync(HttpMethod.Get,
+            LocationsRoot + "/api/rest/v2/entrypoints/countries", null, _accessToken);
+        JsonElement root = response.RootElement;
+        if (!root.TryGetProperty("countries", out JsonElement countries) ||
+            !countries.TryGetProperty("elements", out JsonElement countryItems) || countryItems.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("A resposta atualizada dos locais convidados não tem o formato esperado.");
+
+        foreach (JsonElement country in countryItems.EnumerateArray())
+        {
+            string countryCode = ReadString(country.TryGetProperty("code", out var code) ? code : default, "iso2");
+            if (!countryCode.Equals(selected.Country, StringComparison.OrdinalIgnoreCase)) continue;
+            string countryName = CountryNamesPtBr.Get(countryCode);
+            if (!country.TryGetProperty("servers", out var serverGroup) ||
+                !serverGroup.TryGetProperty("elements", out var items) || items.ValueKind != JsonValueKind.Array) continue;
+
+            foreach (JsonElement item in items.EnumerateArray())
+            {
+                string rawName = ReadString(item, "name");
+                if (!FormatServerName(rawName, countryName).Equals(selected.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                string signature = ReadString(item, "signature");
+                if (string.IsNullOrWhiteSpace(signature) || !item.TryGetProperty("address", out var address) ||
+                    !address.TryGetProperty("wg", out var wg) || !address.TryGetProperty("primary", out var primary)) continue;
+                string wgIp = ReadString(wg, "ip");
+                int wgPort = ReadInt(wg, "port");
+                string entryIp = ReadString(primary, "ip");
+                int entryPort = ReadInt(primary, "port");
+                if (!IPAddress.TryParse(wgIp, out _) || wgPort is < 1 or > 65535 ||
+                    !IPAddress.TryParse(entryIp, out _) || entryPort is < 1 or > 65535) continue;
+
+                return selected with
+                {
+                    EntryIP = entryIp,
+                    EntryIPs = [entryIp],
+                    WireGuardIp = wgIp,
+                    WireGuardPort = wgPort,
+                    GuestPort = entryPort,
+                    GuestSignature = signature
+                };
+            }
+        }
+
+        throw new InvalidDataException($"Não foi possível atualizar a assinatura do servidor convidado {selected.Name}. Atualize a lista e tente novamente.");
     }
 
     private async Task<string> GetProxyTokenAsync(string signature)
@@ -444,7 +496,7 @@ public sealed class GuestVpnService : IDisposable
         using HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
         string content = await response.Content.ReadAsStringAsync();
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ao acessar o serviço de convidados.");
+            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ao acessar o serviço de convidados.", null, response.StatusCode);
         if (string.IsNullOrWhiteSpace(content)) throw new InvalidDataException("O serviço de convidados retornou uma resposta vazia.");
         return JsonDocument.Parse(content);
     }
